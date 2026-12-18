@@ -1,0 +1,195 @@
+name: Performance Benchmarks
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      promote_baseline:
+        description: 'Promote benchmark results as new baseline'
+        type: boolean
+        default: false
+
+concurrency:
+  group: perf-bench-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  benchmark:
+    name: benchmark
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    env:
+      NODE_ENV: test
+      LOG_LEVEL: error
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: backend/node_modules
+          key: ${{ runner.os }}-node-modules-${{ hashFiles('backend/package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: cd backend && npm ci
+
+      - name: Build
+        run: cd backend && npm run build:prod
+
+      - name: Run AMM benchmarks
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          cd backend
+          mkdir -p bench-results
+          npx ts-node --transpile-only tests/bench/amm.bench.ts
+
+      - name: Run Market benchmarks
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          cd backend
+          mkdir -p bench-results
+          npx ts-node --transpile-only tests/bench/market.bench.ts
+
+      - name: Run Engagement benchmarks
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          cd backend
+          mkdir -p bench-results
+          npx ts-node --transpile-only tests/bench/engagement.bench.ts
+
+      - name: Upload bench results artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-${{ github.sha }}
+          path: backend/bench-results/
+          retention-days: 90
+
+      - name: Compare against baseline
+        if: github.event_name == 'pull_request'
+        id: compare
+        continue-on-error: false
+        run: |
+          SUMMARY=""
+          for suite in amm market engagement; do
+            baseline="backend/bench-baselines/${suite}.baseline.json"
+            if [ -f "$baseline" ]; then
+              latest=$(ls backend/bench-results/${suite}-*.json 2>/dev/null | tail -1)
+              if [ -n "$latest" ]; then
+                echo "## ${suite} benchmark comparison" >> "$GITHUB_STEP_SUMMARY"
+                output=$(node backend/dist/tests/bench/compare.js "$baseline" "$latest")
+                echo "$output" >> "$GITHUB_STEP_SUMMARY"
+                SUMMARY="${SUMMARY}### ${suite}\n${output}\n\n"
+              else
+                echo "## ${suite} benchmark comparison" >> "$GITHUB_STEP_SUMMARY"
+                echo "No result file found for suite: ${suite}" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "## ${suite} benchmark comparison" >> "$GITHUB_STEP_SUMMARY"
+              echo "No baseline found for suite: ${suite} — skipping comparison." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          # Store summary for use by the PR comment step
+          echo "comparison_summary<<EOF" >> "$GITHUB_OUTPUT"
+          echo -e "$SUMMARY" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Post comparison summary to PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- perf-bench-comment -->';
+            const sha = context.payload.pull_request.head.sha;
+            const runId = context.runId;
+            const artifactUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${runId}`;
+            const comparisonSummary = `${{ steps.compare.outputs.comparison_summary }}`;
+
+            const body = [
+              marker,
+              '## Performance Benchmark Results',
+              '',
+              `**Commit:** \`${sha}\``,
+              `**Artifact:** [bench-results-${sha}](${artifactUrl})`,
+              '',
+              '### Comparison against baseline',
+              '',
+              comparisonSummary || '_No comparison data available (baseline may not exist yet)._',
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+            });
+
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body,
+              });
+            }
+
+      - name: Promote baseline
+        if: >
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.promote_baseline == true)
+        run: |
+          for suite in amm market engagement; do
+            latest=$(ls backend/bench-results/${suite}-*.json 2>/dev/null | tail -1)
+            if [ -n "$latest" ]; then
+              mkdir -p backend/bench-baselines
+              cp "$latest" "backend/bench-baselines/${suite}.baseline.json"
+              echo "Promoted ${suite} baseline"
+            fi
+          done
+
+      - name: Commit promoted baselines
+        if: >
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.promote_baseline == true)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add backend/bench-baselines/
+          git diff --staged --quiet || git commit -m "chore: update perf baselines [skip ci]"
+          git push

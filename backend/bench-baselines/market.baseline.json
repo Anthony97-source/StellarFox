@@ -1,0 +1,140 @@
+{
+  "suite": "market",
+  "commit": "local",
+  "timestamp": "2026-12-18T10:20:52.698Z",
+  "node_version": "v24.22.2",
+  "results": [
+    {
+      "name": "validateStatusTransition — open → locked (valid)",
+      "iterations": 5000,
+      "mean_ns": 348,
+      "p50_ns": 174,
+      "p95_ns": 530,
+      "p99_ns": 789,
+      "min_ns": 121,
+      "max_ns": 548405,
+      "stddev_ns": 7783,
+      "ops_per_sec": 2872187
+    },
+    {
+      "name": "validateStatusTransition — locked → resolved (valid)",
+      "iterations": 5000,
+      "mean_ns": 663,
+      "p50_ns": 398,
+      "p95_ns": 2179,
+      "p99_ns": 2867,
+      "min_ns": 227,
+      "max_ns": 229952,
+      "stddev_ns": 4134,
+      "ops_per_sec": 1508967
+    },
+    {
+      "name": "validateStatusTransition — open → cancelled (valid)",
+      "iterations": 5000,
+      "mean_ns": 377,
+      "p50_ns": 176,
+      "p95_ns": 1483,
+      "p99_ns": 2420,
+      "min_ns": 129,
+      "max_ns": 34287,
+      "stddev_ns": 835,
+      "ops_per_sec": 2650155
+    },
+    {
+      "name": "validateStatusTransition — resolved → open (throws)",
+      "iterations": 5000,
+      "mean_ns": 4041,
+      "p50_ns": 3176,
+      "p95_ns": 6649,
+      "p99_ns": 8766,
+      "min_ns": 3009,
+      "max_ns": 95827,
+      "stddev_ns": 2287,
+      "ops_per_sec": 247456
+    },
+    {
+      "name": "validateStatusTransition — unknown status (throws)",
+      "iterations": 5000,
+      "mean_ns": 4404,
+      "p50_ns": 2750,
+      "p95_ns": 4464,
+      "p99_ns": 6163,
+      "min_ns": 2566,
+      "max_ns": 6450610,
+      "stddev_ns": 91181,
+      "ops_per_sec": 227075
+    },
+    {
+      "name": "calculateOdds arithmetic — equal pools (1000:1000:1000)",
+      "iterations": 10000,
+      "mean_ns": 385,
+      "p50_ns": 305,
+      "p95_ns": 847,
+      "p99_ns": 1173,
+      "min_ns": 287,
+      "max_ns": 30186,
+      "stddev_ns": 575,
+      "ops_per_sec": 2598601
+    },
+    {
+      "name": "calculateOdds arithmetic — zero total pool",
+      "iterations": 10000,
+      "mean_ns": 414,
+      "p50_ns": 203,
+      "p95_ns": 1541,
+      "p99_ns": 2492,
+      "min_ns": 176,
+      "max_ns": 42834,
+      "stddev_ns": 953,
+      "ops_per_sec": 2415493
+    },
+    {
+      "name": "calculateOdds arithmetic — heavy favourite (8000:1000:1000)",
+      "iterations": 10000,
+      "mean_ns": 638,
+      "p50_ns": 328,
+      "p95_ns": 1886,
+      "p99_ns": 2802,
+      "min_ns": 290,
+      "max_ns": 39973,
+      "stddev_ns": 947,
+      "ops_per_sec": 1567124
+    },
+    {
+      "name": "calculateOdds arithmetic — large pool values (1e12 scale)",
+      "iterations": 10000,
+      "mean_ns": 657,
+      "p50_ns": 446,
+      "p95_ns": 1165,
+      "p99_ns": 1268,
+      "min_ns": 404,
+      "max_ns": 69378,
+      "stddev_ns": 1100,
+      "ops_per_sec": 1523148
+    },
+    {
+      "name": "cache key construction — full filter set",
+      "iterations": 50000,
+      "mean_ns": 1826,
+      "p50_ns": 1503,
+      "p95_ns": 3269,
+      "p99_ns": 3694,
+      "min_ns": 1412,
+      "max_ns": 404223,
+      "stddev_ns": 2108,
+      "ops_per_sec": 547593
+    },
+    {
+      "name": "cache key construction — empty filter set",
+      "iterations": 50000,
+      "mean_ns": 108,
+      "p50_ns": 84,
+      "p95_ns": 146,
+      "p99_ns": 235,
+      "min_ns": 75,
+      "max_ns": 403509,
+      "stddev_ns": 1851,
+      "ops_per_sec": 9285306
+    }
+  ]
+}
