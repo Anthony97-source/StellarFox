@@ -1,0 +1,150 @@
+name: Service – Docker image build
+
+# Build the packages/service Docker image on every push or PR that touches
+# the service source, its Dockerfile, or the compose file.  The job verifies
+# that the multi-stage build succeeds and that the resulting image starts and
+# passes its own health check before the workflow finishes.
+
+on:
+  push:
+    paths:
+      - "packages/service/**"
+      - "docker-compose.service.yml"
+      - ".github/workflows/service-docker.yml"
+  pull_request:
+    paths:
+      - "packages/service/**"
+      - "docker-compose.service.yml"
+      - ".github/workflows/service-docker.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & smoke-test image
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write   # required if you later push to GHCR
+
+    steps:
+      # ── Checkout ──────────────────────────────────────────────────────────
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ── Docker Buildx (enables layer caching and multi-platform builds) ───
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ── Build the image ───────────────────────────────────────────────────
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/service
+          file: packages/service/Dockerfile
+          target: runtime
+          # Load into the local Docker daemon so we can run it next.
+          load: true
+          tags: stellarfox/service:ci
+          # GitHub Actions cache keeps layer data between runs.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ── Smoke-test: container starts and health endpoint responds ─────────
+      - name: Start PostgreSQL and Redis
+        run: |
+          docker network create sf-ci
+          docker run -d --name postgres --network sf-ci \
+            -e POSTGRES_USER=bankerchanger \
+            -e POSTGRES_PASSWORD=bankerchanger \
+            -e POSTGRES_DB=bankerchanger \
+            postgres:15-alpine
+          docker run -d --name redis --network sf-ci \
+            redis:7-alpine
+
+      - name: Wait for Postgres to be ready
+        run: |
+          for i in $(seq 1 20); do
+            docker exec postgres pg_isready -U bankerchanger && break
+            echo "Waiting for Postgres... ($i/20)"
+            sleep 2
+          done
+
+      - name: Wait for Redis to be ready
+        run: |
+          for i in $(seq 1 10); do
+            docker exec redis redis-cli ping | grep -q PONG && break
+            echo "Waiting for Redis... ($i/10)"
+            sleep 1
+          done
+
+      - name: Run service container
+        run: |
+          docker run -d --name service --network sf-ci \
+            -p 3001:3001 \
+            -e NODE_ENV=production \
+            -e PORT=3001 \
+            -e DATABASE_URL=postgresql://bankerchanger:bankerchanger@postgres:5432/bankerchanger \
+            -e REDIS_URL=redis://redis:6379 \
+            -e JWT_SECRET=ci-test-secret \
+            -e JWT_ACCESS_SECRET=ci-test-access-secret \
+            -e JWT_REFRESH_SECRET=ci-test-refresh-secret \
+            -e JWT_TEMP_SECRET=ci-test-temp-secret \
+            -e JWT_RESET_SECRET=ci-test-reset-secret \
+            -e ADMIN_JWT_SECRET=ci-test-admin-secret \
+            -e STELLAR_NETWORK=testnet \
+            -e STELLAR_RPC_URL=https://soroban-testnet.stellar.org \
+            -e HORIZON_URL=https://horizon-testnet.stellar.org \
+            -e ALLOWED_ORIGINS=http://localhost:3000 \
+            -e LOG_LEVEL=info \
+            stellarfox/service:ci
+
+      - name: Wait for service health check
+        run: |
+          for i in $(seq 1 30); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3001/health || true)
+            if [ "$STATUS" = "200" ]; then
+              echo "Service is healthy (HTTP $STATUS)"
+              exit 0
+            fi
+            echo "Waiting for /health ... HTTP $STATUS ($i/30)"
+            sleep 3
+          done
+          echo "Service did not become healthy in time."
+          docker logs service
+          exit 1
+
+      # ── (Optional) Push to GitHub Container Registry on main ─────────────
+      # Uncomment this step and add GHCR_PAT to repository secrets to enable.
+      #
+      # - name: Log in to GHCR
+      #   if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+      #   uses: docker/login-action@v3
+      #   with:
+      #     registry: ghcr.io
+      #     username: ${{ github.actor }}
+      #     password: ${{ secrets.GITHUB_TOKEN }}
+      #
+      # - name: Push to GHCR
+      #   if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+      #   uses: docker/build-push-action@v6
+      #   with:
+      #     context: packages/service
+      #     file: packages/service/Dockerfile
+      #     target: runtime
+      #     push: true
+      #     tags: |
+      #       ghcr.io/${{ github.repository_owner }}/stellarfox-service:latest
+      #       ghcr.io/${{ github.repository_owner }}/stellarfox-service:${{ github.sha }}
+      #     cache-from: type=gha
+      #     cache-to: type=gha,mode=max
+
+      # ── Cleanup ───────────────────────────────────────────────────────────
+      - name: Cleanup containers
+        if: always()
+        run: |
+          docker rm -f service postgres redis 2>/dev/null || true
+          docker network rm sf-ci 2>/dev/null || true
