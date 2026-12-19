@@ -1,0 +1,53 @@
+name: Monthly Community Metrics
+
+on:
+  schedule:
+    - cron: '0 8 1 * *'
+  workflow_dispatch:
+    inputs:
+      month:
+        description: 'Report month in YYYY-MM format (defaults to previous UTC month)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  discussions: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  report:
+    name: Generate monthly community report
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test report calculations
+        run: python -m unittest discover -s scripts/tests -v
+
+      - name: Generate report
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPORT_MONTH: ${{ inputs.month }}
+        run: |
+          if [ -n "$REPORT_MONTH" ]; then
+            python scripts/community_metrics.py --month "$REPORT_MONTH"
+          else
+            python scripts/community_metrics.py
+          fi
+
+      - name: Archive report files
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-report-${{ github.run_id }}
+          path: reports/community/
+          if-no-files-found: error
+          retention-days: 90
