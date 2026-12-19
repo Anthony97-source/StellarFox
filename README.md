@@ -100,6 +100,7 @@ Deployment order: `shared` (build only) → `treasury` → `market_factory` → 
 
 ## Documentation
 
+- **[Internal Wiki](docs/wiki/index.md)** — Search and browse common tasks, troubleshooting, operations, design decisions, and team knowledge offline.
 - **[Getting Started Guide](docs/GETTING_STARTED.md)** — Complete setup guide with Docker
 - [Contributing Guidelines](docs/contributing.md)
 - [Architecture Overview](docs/architecture.md) — System diagram, data flows, sequence diagrams
