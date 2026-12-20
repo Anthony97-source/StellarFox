@@ -21,6 +21,11 @@ const createSecretSchema = z.object({
   value: z.string().min(1),
   rotationInterval: z.number().int().positive().optional(),
   expiresAt: z.string().datetime().optional(),
+  // DR: replicate the secret to secondary regions for failover
+  replicateRegions: z.array(z.string().min(1).max(64)).max(10).optional(),
+  // K8s: mark secret as a service account token / kubeconfig style secret
+  serviceAccountName: z.string().min(1).max(255).optional(),
+  namespace: z.string().min(1).max(253).optional(),
 });
 
 const rotateSecretSchema = z.object({
@@ -32,6 +37,44 @@ const rotateSecretSchema = z.object({
 const deleteSecretSchema = z.object({
   secretId: z.string().min(1),
 });
+
+const replicationSchema = z.object({
+  secretId: z.string().min(1),
+  regions: z.array(z.string().min(1).max(64)).min(1).max(10),
+});
+
+const rotationPolicySchema = z.object({
+  secretId: z.string().min(1),
+  rotationInterval: z.number().int().positive(),
+  enforce: z.boolean().optional(),
+});
+
+const k8sEncryptionConfigSchema = z.object({
+  provider: z.enum(['kms', 'hsm', 'aescbc']),
+  keyId: z.string().min(1).max(512),
+  resources: z.array(z.string().min(1)).min(1),
+  identity: z.string().min(1).optional(),
+});
+
+const serviceAccountSecretSchema = z.object({
+  namespace: z.string().min(1).max(253),
+  serviceAccountName: z.string().min(1).max(255),
+  audience: z.string().min(1).max(512).optional(),
+  expirationSeconds: z.number().int().min(600).max(86400).optional(),
+});
+
+/**
+ * Validate a Kubernetes encryption-at-rest configuration.
+ * Ensures a KMS/HSM-backed provider is used and that secrets are covered.
+ */
+function validateK8sEncryptionConfig(config: z.infer<typeof k8sEncryptionConfigSchema>): void {
+  if (config.provider === 'aescbc') {
+    throw new AppError(400, 'aescbc provider is not permitted; use KMS or HSM backed encryption');
+  }
+  if (!config.resources.some((r) => r === 'secrets' || r.endsWith('.secrets'))) {
+    throw new AppError(400, 'Encryption configuration must cover the "secrets" resource');
+  }
+}
 
 /**
  * @swagger
@@ -52,7 +95,16 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const userId = (req as any).userId;
-      const { name, type, value, rotationInterval, expiresAt } = req.body;
+      const {
+        name,
+        type,
+        value,
+        rotationInterval,
+        expiresAt,
+        replicateRegions,
+        serviceAccountName,
+        namespace,
+      } = req.body;
 
       const secret = await secretsService.createSecret(
         name,
@@ -63,6 +115,28 @@ router.post(
         expiresAt ? new Date(expiresAt) : undefined,
       );
 
+      // DR: replicate to secondary regions when requested
+      if (replicateRegions && replicateRegions.length > 0) {
+        await secretsService.replicateSecret(secret.id, replicateRegions, userId);
+      }
+
+      // K8s: register service account secret metadata for rotation tracking
+      if (serviceAccountName) {
+        await secretsService.registerServiceAccountSecret(
+          secret.id,
+          namespace || 'default',
+          serviceAccountName,
+          userId,
+        );
+      }
+
+      logger.info('Secret created', {
+        secretId: secret.id,
+        type: secret.type,
+        replicatedRegions: replicateRegions?.length ?? 0,
+        serviceAccount: serviceAccountName || null,
+      });
+
       res.status(201).json({
         id: secret.id,
         name: secret.name,
@@ -70,6 +144,7 @@ router.post(
         rotationInterval: secret.rotationInterval,
         nextRotationAt: secret.nextRotationAt,
         expiresAt: secret.expiresAt,
+        replicatedRegions: replicateRegions || [],
         message: 'Secret created successfully',
       });
     } catch (error) {
@@ -186,6 +261,128 @@ router.get(
       const secrets = await secretsService.listSecrets(userId);
 
       res.json({ secrets });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /secrets/replicate
+ * Replicate a secret to secondary regions for DR failover (admin only)
+ */
+router.post(
+  '/replicate',
+  requireAuth,
+  requireAdmin,
+  validateBody(replicationSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { secretId, regions } = req.body;
+
+      const replicas = await secretsService.replicateSecret(secretId, regions, userId);
+
+      res.json({
+        secretId,
+        regions,
+        replicas,
+        message: 'Secret replicated successfully',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /secrets/rotation-policy
+ * Configure or enforce a rotation policy for a secret (admin only)
+ */
+router.post(
+  '/rotation-policy',
+  requireAuth,
+  requireAdmin,
+  validateBody(rotationPolicySchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { secretId, rotationInterval, enforce } = req.body;
+
+      const policy = await secretsService.setRotationPolicy(
+        secretId,
+        rotationInterval,
+        enforce ?? true,
+        userId,
+      );
+
+      res.json({
+        secretId,
+        rotationInterval: policy.rotationInterval,
+        enforced: policy.enforced,
+        nextRotationAt: policy.nextRotationAt,
+        message: 'Rotation policy updated successfully',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /secrets/k8s/validate-encryption
+ * Validate a Kubernetes secret encryption-at-rest configuration (admin only)
+ */
+router.post(
+  '/k8s/validate-encryption',
+  requireAuth,
+  requireAdmin,
+  validateBody(k8sEncryptionConfigSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const config = req.body as z.infer<typeof k8sEncryptionConfigSchema>;
+      validateK8sEncryptionConfig(config);
+
+      res.json({
+        valid: true,
+        provider: config.provider,
+        resources: config.resources,
+        message: 'Kubernetes encryption configuration is valid',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /secrets/k8s/service-account
+ * Issue a short-lived secret for a Kubernetes service account (admin only)
+ */
+router.post(
+  '/k8s/service-account',
+  requireAuth,
+  requireAdmin,
+  validateBody(serviceAccountSecretSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { namespace, serviceAccountName, audience, expirationSeconds } = req.body;
+
+      const issued = await secretsService.issueServiceAccountSecret(
+        namespace,
+        serviceAccountName,
+        userId,
+        audience,
+        expirationSeconds,
+      );
+
+      res.status(201).json({
+        namespace,
+        serviceAccountName,
+        expiresAt: issued.expiresAt,
+        message: 'Service account secret issued successfully',
+      });
     } catch (error) {
       next(error);
     }

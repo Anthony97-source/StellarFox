@@ -387,6 +387,189 @@ export const eventLoopLagMs = new Gauge({
   help: 'Event loop lag in milliseconds',
 });
 
+// ════════════════════════════════════════════════════════════════════════════
+// ── Disaster Recovery Metrics ─────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking replication lag to the secondary region in seconds (RPO signal). */
+export const drReplicationLagSeconds = new Gauge({
+  name: 'dr_replication_lag_seconds',
+  help: 'Replication lag to the secondary region in seconds',
+  labelNames: ['region', 'component'] as const,
+});
+
+/** Counter tracking DR failover events, labeled by component and outcome. */
+export const drFailoverEventsTotal = new Counter({
+  name: 'dr_failover_events_total',
+  help: 'Total number of DR failover events',
+  labelNames: ['component', 'trigger', 'outcome'] as const,
+});
+
+/** Histogram tracking measured RTO (recovery time objective) in seconds. */
+export const drRtoSeconds = new Histogram({
+  name: 'dr_rto_seconds',
+  help: 'Measured recovery time objective in seconds',
+  labelNames: ['component'] as const,
+  buckets: [60, 300, 600, 900, 1800, 2700, 3600, 7200],
+});
+
+/** Histogram tracking measured RPO (recovery point objective) in seconds. */
+export const drRpoSeconds = new Histogram({
+  name: 'dr_rpo_seconds',
+  help: 'Measured recovery point objective in seconds',
+  labelNames: ['component'] as const,
+  buckets: [60, 300, 600, 900, 1800, 3600],
+});
+
+/** Counter tracking DR drill outcomes (success/failure). */
+export const drDrillRunsTotal = new Counter({
+  name: 'dr_drill_runs_total',
+  help: 'Total number of DR drill runs',
+  labelNames: ['drill', 'outcome'] as const,
+});
+
+/** Gauge tracking the last DR drill success (1 = success, 0 = failure). */
+export const drDrillLastSuccess = new Gauge({
+  name: 'dr_drill_last_success',
+  help: 'Whether the last DR drill succeeded (1 = success, 0 = failure)',
+  labelNames: ['drill'] as const,
+});
+
+/** Gauge tracking the timestamp (epoch seconds) of the last successful DR drill. */
+export const drDrillLastSuccessTimestamp = new Gauge({
+  name: 'dr_drill_last_success_timestamp_seconds',
+  help: 'Unix timestamp of the last successful DR drill',
+  labelNames: ['drill'] as const,
+});
+
+/** Gauge tracking backup freshness in seconds (age of the latest backup). */
+export const drBackupAgeSeconds = new Gauge({
+  name: 'dr_backup_age_seconds',
+  help: 'Age of the most recent backup in seconds',
+  labelNames: ['region', 'component'] as const,
+});
+
+/** Gauge tracking sync verification status between primary and secondary (1 = in sync, 0 = out of sync). */
+export const drSyncVerificationStatus = new Gauge({
+  name: 'dr_sync_verification_status',
+  help: 'Whether primary and secondary are in sync (1 = in sync, 0 = out of sync)',
+  labelNames: ['component'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Security & Compliance Metrics ─────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking security scan findings by stage, scanner, and severity. */
+export const securityScanFindingsTotal = new Counter({
+  name: 'security_scan_findings_total',
+  help: 'Total number of security scan findings',
+  labelNames: ['stage', 'scanner', 'severity'] as const,
+});
+
+/** Histogram tracking security scan duration in seconds. */
+export const securityScanDurationSeconds = new Histogram({
+  name: 'security_scan_duration_seconds',
+  help: 'Duration of security scans in seconds',
+  labelNames: ['stage', 'scanner'] as const,
+  buckets: [1, 5, 10, 30, 60, 120, 300, 600],
+});
+
+/** Counter tracking deployments blocked by security gates. */
+export const securityBlockedDeploymentsTotal = new Counter({
+  name: 'security_blocked_deployments_total',
+  help: 'Total number of deployments blocked by security gates',
+  labelNames: ['stage', 'reason'] as const,
+});
+
+/** Counter tracking Kubernetes policy violations. */
+export const k8sPolicyViolationsTotal = new Counter({
+  name: 'k8s_policy_violations_total',
+  help: 'Total number of Kubernetes policy violations',
+  labelNames: ['policy', 'namespace', 'severity'] as const,
+});
+
+/** Gauge tracking Kubernetes secret encryption status (1 = encrypted, 0 = not encrypted). */
+export const k8sSecretEncryptionStatus = new Gauge({
+  name: 'k8s_secret_encryption_status',
+  help: 'Whether Kubernetes secrets are encrypted at rest (1 = encrypted, 0 = not encrypted)',
+  labelNames: ['cluster'] as const,
+});
+
+/** Counter tracking Kubernetes audit log events. */
+export const k8sAuditEventsTotal = new Counter({
+  name: 'k8s_audit_events_total',
+  help: 'Total number of Kubernetes audit log events',
+  labelNames: ['verb', 'resource', 'outcome'] as const,
+});
+
+/** Counter tracking runtime security alerts raised post-deploy. */
+export const runtimeSecurityAlertsTotal = new Counter({
+  name: 'runtime_security_alerts_total',
+  help: 'Total number of runtime security alerts',
+  labelNames: ['severity', 'source'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Cost Optimization Metrics ─────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking estimated monthly cost per service in USD. */
+export const costPerServiceUsd = new Gauge({
+  name: 'cost_per_service_usd',
+  help: 'Estimated monthly cost per service in USD',
+  labelNames: ['service', 'provider'] as const,
+});
+
+/** Gauge tracking total estimated monthly cloud cost in USD. */
+export const totalCloudCostUsd = new Gauge({
+  name: 'total_cloud_cost_usd',
+  help: 'Total estimated monthly cloud cost in USD',
+  labelNames: ['provider'] as const,
+});
+
+/** Gauge tracking cumulative right-sizing savings in USD. */
+export const costRightSizingSavingsUsd = new Gauge({
+  name: 'cost_right_sizing_savings_usd',
+  help: 'Cumulative savings from right-sizing in USD',
+  labelNames: ['service'] as const,
+});
+
+/** Gauge tracking the share of compute running on spot instances (0-1). */
+export const costSpotInstanceUsageRatio = new Gauge({
+  name: 'cost_spot_instance_usage_ratio',
+  help: 'Share of compute running on spot instances (0-1)',
+  labelNames: ['service'] as const,
+});
+
+/** Gauge tracking the share of compute covered by reserved instances (0-1). */
+export const costReservedInstanceCoverageRatio = new Gauge({
+  name: 'cost_reserved_instance_coverage_ratio',
+  help: 'Share of compute covered by reserved instances (0-1)',
+  labelNames: ['service'] as const,
+});
+
+/** Gauge tracking storage volume by tier in bytes. */
+export const costStorageTierBytes = new Gauge({
+  name: 'cost_storage_tier_bytes',
+  help: 'Storage volume by tier in bytes',
+  labelNames: ['tier'] as const,
+});
+
+/** Gauge tracking estimated monthly network cost in USD. */
+export const costNetworkUsd = new Gauge({
+  name: 'cost_network_usd',
+  help: 'Estimated monthly network cost in USD',
+  labelNames: ['direction', 'region'] as const,
+});
+
+/** Gauge tracking cost reduction achieved versus baseline (0-1). */
+export const costReductionRatio = new Gauge({
+  name: 'cost_reduction_ratio',
+  help: 'Cost reduction achieved versus baseline (0-1)',
+  labelNames: ['scope'] as const,
+});
+
 export type MetricsExportFormat = 'json' | 'csv';
 
 function escapeCsv(value: string): string {
@@ -423,4 +606,25 @@ export const SLOW_REQUEST_THRESHOLD_MS = 1000;
 
 /** DB queries taking longer than this (ms) are counted as slow and logged. */
 export const SLOW_QUERY_THRESHOLD_MS = 500;
+
+/** DR RTO target in seconds (1 hour). */
+export const DR_RTO_TARGET_SECONDS = 3600;
+
+/** DR RPO target in seconds (15 minutes). */
+export const DR_RPO_TARGET_SECONDS = 900;
+
+/** Maximum acceptable replication lag in seconds before alerting. */
+export const DR_REPLICATION_LAG_ALERT_SECONDS = 900;
+
+/** Maximum acceptable backup age in seconds before alerting. */
+export const DR_BACKUP_AGE_ALERT_SECONDS = 900;
+
+/** Maximum acceptable total CI/CD security scan time in seconds (10 minutes). */
+export const SECURITY_SCAN_TIME_BUDGET_SECONDS = 600;
+
+/** Target cost reduction ratio versus baseline (25%). */
+export const COST_REDUCTION_TARGET_RATIO = 0.25;
+
+/** Security severities that block deployment. */
+export const BLOCKING_SECURITY_SEVERITIES = ['high', 'critical'] as const;
 

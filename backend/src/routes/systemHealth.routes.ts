@@ -28,6 +28,168 @@ interface ComponentHealth {
   details?: Record<string, unknown>;
 }
 
+/** RTO/RPO targets for disaster recovery readiness reporting. */
+const DR_TARGETS = {
+  rtoMinutes: 60,
+  rpoMinutes: 15,
+} as const;
+
+/** Cost optimization target: 25% reduction within 6 months. */
+const COST_TARGET = {
+  reductionPercent: 25,
+  windowMonths: 6,
+} as const;
+
+interface DrReadiness {
+  ready: boolean;
+  rtoMinutes: number;
+  rpoMinutes: number;
+  replicationLagSeconds: number;
+  lastSyncAt: string | null;
+  failoverReady: boolean;
+  syncVerified: boolean;
+  issues: string[];
+}
+
+interface SecurityPosture {
+  compliant: boolean;
+  podSecurityStandard: 'restricted' | 'baseline' | 'privileged' | 'unknown';
+  networkPoliciesEnforced: boolean;
+  secretEncryptionEnabled: boolean;
+  auditLoggingEnabled: boolean;
+  imagePullPolicyEnforced: boolean;
+  issues: string[];
+}
+
+interface CostCompliance {
+  compliant: boolean;
+  currentSpendUsd: number;
+  baselineSpendUsd: number;
+  reductionPercent: number;
+  sloMet: boolean;
+  issues: string[];
+}
+
+async function getReplicationLagSeconds(): Promise<number | null> {
+  try {
+    const result = await pool.query(
+      `SELECT COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())), 0) AS lag_seconds`,
+    );
+    const lag = Number(result.rows?.[0]?.lag_seconds ?? 0);
+    return Number.isFinite(lag) ? Math.max(0, lag) : 0;
+  } catch {
+    return null;
+  }
+}
+
+async function getDrReadiness(): Promise<DrReadiness> {
+  const issues: string[] = [];
+  const lagSeconds = await getReplicationLagSeconds();
+
+  if (lagSeconds === null) {
+    issues.push('replication_lag_unavailable');
+  } else if (lagSeconds > DR_TARGETS.rpoMinutes * 60) {
+    issues.push('rpo_exceeded');
+  }
+
+  let lastSyncAt: string | null = null;
+  try {
+    const syncRow = await redis.get('dr:last_sync_at');
+    lastSyncAt = syncRow ?? null;
+  } catch {
+    issues.push('sync_state_unavailable');
+  }
+
+  const syncVerified = lastSyncAt !== null;
+  if (!syncVerified) {
+    issues.push('sync_not_verified');
+  }
+
+  const failoverReady = issues.length === 0;
+  const rpoMinutes = lagSeconds === null ? DR_TARGETS.rpoMinutes : lagSeconds / 60;
+
+  return {
+    ready: failoverReady,
+    rtoMinutes: DR_TARGETS.rtoMinutes,
+    rpoMinutes,
+    replicationLagSeconds: lagSeconds ?? -1,
+    lastSyncAt,
+    failoverReady,
+    syncVerified,
+    issues,
+  };
+}
+
+async function getSecurityPosture(): Promise<SecurityPosture> {
+  const issues: string[] = [];
+
+  const podSecurityStandard =
+    (process.env.K8S_POD_SECURITY_STANDARD as SecurityPosture['podSecurityStandard']) ??
+    'unknown';
+  if (podSecurityStandard !== 'restricted' && podSecurityStandard !== 'baseline') {
+    issues.push('pod_security_standard_not_enforced');
+  }
+
+  const networkPoliciesEnforced = process.env.K8S_NETWORK_POLICIES_ENFORCED === 'true';
+  if (!networkPoliciesEnforced) {
+    issues.push('network_policies_missing');
+  }
+
+  const secretEncryptionEnabled = process.env.K8S_SECRET_ENCRYPTION_ENABLED === 'true';
+  if (!secretEncryptionEnabled) {
+    issues.push('secret_encryption_disabled');
+  }
+
+  const auditLoggingEnabled = process.env.K8S_AUDIT_LOGGING_ENABLED === 'true';
+  if (!auditLoggingEnabled) {
+    issues.push('audit_logging_disabled');
+  }
+
+  const imagePullPolicyEnforced = process.env.K8S_IMAGE_PULL_POLICY_ENFORCED === 'true';
+  if (!imagePullPolicyEnforced) {
+    issues.push('image_pull_policy_not_enforced');
+  }
+
+  return {
+    compliant: issues.length === 0,
+    podSecurityStandard,
+    networkPoliciesEnforced,
+    secretEncryptionEnabled,
+    auditLoggingEnabled,
+    imagePullPolicyEnforced,
+    issues,
+  };
+}
+
+async function getCostCompliance(): Promise<CostCompliance> {
+  const issues: string[] = [];
+  const baselineSpendUsd = Number(process.env.COST_BASELINE_MONTHLY_USD ?? 0);
+  const currentSpendUsd = Number(process.env.COST_CURRENT_MONTHLY_USD ?? 0);
+
+  let reductionPercent = 0;
+  if (baselineSpendUsd > 0) {
+    reductionPercent = ((baselineSpendUsd - currentSpendUsd) / baselineSpendUsd) * 100;
+  } else {
+    issues.push('cost_baseline_unavailable');
+  }
+
+  const sloMet = process.env.SLO_MET !== 'false';
+  if (!sloMet) {
+    issues.push('slo_not_met');
+  }
+
+  const compliant = issues.length === 0 && reductionPercent >= COST_TARGET.reductionPercent;
+
+  return {
+    compliant,
+    currentSpendUsd,
+    baselineSpendUsd,
+    reductionPercent: Number(reductionPercent.toFixed(2)),
+    sloMet,
+    issues,
+  };
+}
+
 /**
  * @swagger
  * /api/v1/health:
@@ -145,6 +307,45 @@ router.get(
         });
       }
 
+      // Disaster recovery readiness check
+      if (checkAll || components.includes('dr')) {
+        const start = Date.now();
+        const dr = await getDrReadiness();
+        results.push({
+          name: 'dr',
+          status: dr.ready ? 'healthy' : 'degraded',
+          latencyMs: Date.now() - start,
+          lastChecked: new Date().toISOString(),
+          details: detailed ? { ...dr } : undefined,
+        });
+      }
+
+      // Kubernetes security posture check
+      if (checkAll || components.includes('security')) {
+        const start = Date.now();
+        const posture = await getSecurityPosture();
+        results.push({
+          name: 'security',
+          status: posture.compliant ? 'healthy' : 'degraded',
+          latencyMs: Date.now() - start,
+          lastChecked: new Date().toISOString(),
+          details: detailed ? { ...posture } : undefined,
+        });
+      }
+
+      // Cost / SLO compliance check
+      if (checkAll || components.includes('cost')) {
+        const start = Date.now();
+        const cost = await getCostCompliance();
+        results.push({
+          name: 'cost',
+          status: cost.compliant ? 'healthy' : 'degraded',
+          latencyMs: Date.now() - start,
+          lastChecked: new Date().toISOString(),
+          details: detailed ? { ...cost } : undefined,
+        });
+      }
+
       const overallStatus = results.every((r) => r.status === 'healthy')
         ? 'healthy'
         : results.some((r) => r.status === 'unhealthy')
@@ -217,6 +418,18 @@ router.get(
         } catch {
           status = 'unhealthy';
         }
+      } else if (component === 'dr') {
+        const dr = await getDrReadiness();
+        status = dr.ready ? 'healthy' : 'unhealthy';
+        details = { ...dr };
+      } else if (component === 'security') {
+        const posture = await getSecurityPosture();
+        status = posture.compliant ? 'healthy' : 'unhealthy';
+        details = { ...posture };
+      } else if (component === 'cost') {
+        const cost = await getCostCompliance();
+        status = cost.compliant ? 'healthy' : 'unhealthy';
+        details = { ...cost };
       }
 
       res.json({
@@ -300,7 +513,103 @@ router.get(
         };
       }
 
+      diagnostics.dr = await getDrReadiness();
+      diagnostics.security = await getSecurityPosture();
+      diagnostics.cost = await getCostCompliance();
+
       res.json(diagnostics);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/v1/health/dr/readiness:
+ *   get:
+ *     summary: Disaster recovery readiness (RTO/RPO, failover, sync verification)
+ *     tags: [SystemHealth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: DR readiness report
+ */
+router.get(
+  '/dr/readiness',
+  requireAuth,
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const dr = await getDrReadiness();
+      res.json({
+        ...dr,
+        targets: DR_TARGETS,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/v1/health/security/posture:
+ *   get:
+ *     summary: Kubernetes security posture (admin only)
+ *     tags: [SystemHealth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Security posture report
+ *       403:
+ *         description: Admin access required
+ */
+router.get(
+  '/security/posture',
+  requireAuth,
+  requireAdminJwt,
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const posture = await getSecurityPosture();
+      res.json({
+        ...posture,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/v1/health/cost/compliance:
+ *   get:
+ *     summary: Cost optimization and SLO compliance (admin only)
+ *     tags: [SystemHealth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Cost compliance report
+ *       403:
+ *         description: Admin access required
+ */
+router.get(
+  '/cost/compliance',
+  requireAuth,
+  requireAdminJwt,
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const cost = await getCostCompliance();
+      res.json({
+        ...cost,
+        target: COST_TARGET,
+        timestamp: new Date().toISOString(),
+      });
     } catch (err) {
       next(err);
     }
