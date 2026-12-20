@@ -1,0 +1,399 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-standby-config
+  namespace: default
+data:
+  postgresql.conf: |
+    recovery_target_timeline = 'latest'
+    primary_slot_name = 'standby_slot_1'
+    hot_standby = on
+    hot_standby_feedback = on
+    max_standby_streaming_delay = 30s
+    max_standby_archive_delay = 30s
+    wal_retrieve_retry_interval = 5s
+    tcp_keepalives_idle = 60
+    tcp_keepalives_interval = 30
+    tcp_keepalives_count = 5
+    max_connections = 200
+    shared_buffers = 256MB
+    effective_cache_size = 1GB
+    maintenance_work_mem = 64MB
+    work_mem = 16MB
+    wal_buffers = 16MB
+    ssl = on
+    ssl_cert_file = '/etc/postgresql/server.crt'
+    ssl_key_file = '/etc/postgresql/server.key'
+    log_replication_commands = on
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-standby1
+  namespace: default
+  labels:
+    app: postgres
+    tier: standby
+    priority: '1'
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: postgres
+      tier: standby
+      priority: '1'
+  template:
+    metadata:
+      labels:
+        app: postgres
+        tier: standby
+        priority: '1'
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '5432'
+    spec:
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - postgres
+                topologyKey: kubernetes.io/hostname
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: workload
+                    operator: In
+                    values:
+                      - database
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: PGUSER
+              value: replicator
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: REPLICATOR_PASSWORD
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: PRIMARY_HOST
+              value: postgres-primary-service.default.svc.cluster.local
+            - name: PRIMARY_PORT
+              value: '5432'
+            - name: SLOT_NAME
+              value: standby_slot_1
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-config
+              mountPath: /etc/postgresql
+            - name: init-scripts
+              mountPath: /docker-entrypoint-initdb.d
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -e
+              
+              # Wait for primary
+              until pg_isready -h ${PRIMARY_HOST} -U replicator; do
+                echo "Waiting for primary..."
+                sleep 5
+              done
+              
+              # Clean data directory
+              rm -rf /var/lib/postgresql/data/pgdata/*
+              
+              # Create replication slot on primary if not exists
+              PGPASSWORD='${POSTGRES_PASSWORD}' psql -h ${PRIMARY_HOST} -U ${POSTGRES_USER} -d bankerchanger -c \
+                "SELECT pg_create_physical_replication_slot('${SLOT_NAME}', false)" 2>/dev/null || true
+              
+              # Base backup from primary
+              pg_basebackup \
+                -h ${PRIMARY_HOST} \
+                -U replicator \
+                -D /var/lib/postgresql/data/pgdata \
+                -Fp \
+                -Xs \
+                -R \
+                -v \
+                -P \
+                -C \
+                -S ${SLOT_NAME}
+              
+              # Create standby.signal to indicate this is a standby
+              touch /var/lib/postgresql/data/pgdata/standby.signal
+              
+              # Start PostgreSQL
+              exec postgres -c config_file=/etc/postgresql/postgresql.conf
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U replicator && psql -U replicator -c "SELECT pg_is_in_recovery()" | grep -q "t"
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U replicator
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U replicator
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 2000m
+              memory: 2Gi
+      volumes:
+        - name: postgres-data
+          emptyDir:
+            sizeLimit: 50Gi
+        - name: postgres-config
+          configMap:
+            name: postgres-standby-config
+            defaultMode: 0644
+        - name: init-scripts
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-standby1
+  namespace: default
+  labels:
+    app: postgres
+    tier: standby
+    priority: '1'
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+    tier: standby
+    priority: '1'
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-standby2
+  namespace: default
+  labels:
+    app: postgres
+    tier: standby
+    priority: '2'
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: postgres
+      tier: standby
+      priority: '2'
+  template:
+    metadata:
+      labels:
+        app: postgres
+        tier: standby
+        priority: '2'
+    spec:
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - postgres
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: PGUSER
+              value: replicator
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: REPLICATOR_PASSWORD
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: PRIMARY_HOST
+              value: postgres-primary-service.default.svc.cluster.local
+            - name: PRIMARY_PORT
+              value: '5432'
+            - name: SLOT_NAME
+              value: standby_slot_2
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-config
+              mountPath: /etc/postgresql
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -e
+              rm -rf /var/lib/postgresql/data/pgdata/*
+              PGPASSWORD='${POSTGRES_PASSWORD}' psql -h ${PRIMARY_HOST} -U ${POSTGRES_USER} -d bankerchanger -c \
+                "SELECT pg_create_physical_replication_slot('${SLOT_NAME}', false)" 2>/dev/null || true
+              pg_basebackup \
+                -h ${PRIMARY_HOST} \
+                -U replicator \
+                -D /var/lib/postgresql/data/pgdata \
+                -Fp \
+                -Xs \
+                -R \
+                -v \
+                -P \
+                -C \
+                -S ${SLOT_NAME}
+              touch /var/lib/postgresql/data/pgdata/standby.signal
+              exec postgres -c config_file=/etc/postgresql/postgresql.conf
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U replicator && psql -U replicator -c "SELECT pg_is_in_recovery()" | grep -q "t"
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U replicator
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U replicator
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 2000m
+              memory: 2Gi
+      volumes:
+        - name: postgres-data
+          emptyDir:
+            sizeLimit: 50Gi
+        - name: postgres-config
+          configMap:
+            name: postgres-standby-config
+            defaultMode: 0644
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-standby2
+  namespace: default
+  labels:
+    app: postgres
+    tier: standby
+    priority: '2'
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+    tier: standby
+    priority: '2'
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
