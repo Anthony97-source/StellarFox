@@ -45,3 +45,75 @@ We follow the principle of responsible disclosure. We ask that you:
 - Make a good faith effort to avoid privacy violations, destruction of data, and interruption of our services
 - Do not exploit the vulnerability beyond what is necessary to demonstrate the issue
 - Do not access or modify user data without explicit consent
+
+## Compliance and Security Controls
+
+This section documents the compliance frameworks and security controls operated by BANKERCHANGER. It is intended for auditors, customers, and contributors.
+
+### GDPR Compliance
+
+BANKERCHANGER supports the data protection rights of data subjects under the EU General Data Protection Regulation (GDPR).
+
+| Control | Description | SLA |
+| ------- | ----------- | --- |
+| Consent management | Consent is captured per purpose, versioned, and recorded with timestamp and source. Withdrawal is honored for future processing. | Immediate on withdrawal |
+| Right of access (data export) | Data subjects can request a machine-readable export of their personal data. Export succeeds for 99%+ of users. | 30 days (target: 7 days) |
+| Right to erasure | Personal data is deleted or irreversibly anonymized across primary stores, backups, and derived systems. | Within 30 days of verified request |
+| Right to rectification | Inaccurate personal data can be corrected via self-service or verified request. | 30 days (target: 7 days) |
+| Data portability | Exports are provided in a structured, commonly used, machine-readable format (JSON/CSV). | 30 days |
+| Processing agreements | Data Processing Agreements (DPAs) are in place with all sub-processors before any personal data is shared. | Before onboarding |
+| Impact assessments | Data Protection Impact Assessments (DPIAs) are completed for new or changed processing activities involving high risk. | Before go-live |
+| Retention policies | Personal data is retained only as long as necessary for the stated purpose or legal obligation, then deleted or anonymized. | Enforced automatically |
+| Breach notification | Confirmed personal data breaches are assessed and, where required, notified to the supervisory authority within 72 hours and to affected data subjects without undue delay. | 72 hours |
+
+Data subject requests are logged, tracked to completion, and verified before action is taken.
+
+### PCI DSS Compliance (Payment Data)
+
+BANKERCHANGER targets PCI DSS Level 1 compliance for payment data.
+
+- **Cardholder data minimization**: Full card numbers (PAN), CVV/CVC, and magnetic stripe or chip data are never stored, logged, or transmitted through BANKERCHANGER systems. Only tokenized references and non-sensitive metadata (e.g. last four digits, card brand, expiry) are retained.
+- **Tokenization**: Payment credentials are tokenized by a PCI DSS validated payment processor. Internal systems reference tokens only.
+- **Network segmentation**: Systems that touch payment flows are isolated in dedicated network segments with least-privilege firewall rules; no direct inbound access from untrusted networks.
+- **Strong cryptography**: Data in transit uses TLS 1.2+; data at rest is encrypted with strong, current algorithms and managed keys.
+- **Access control**: Access to payment-related systems follows least privilege, unique user IDs, MFA, and periodic access reviews.
+- **Vulnerability scanning**: Internal and external vulnerability scans are run at least quarterly and after significant changes, with passing results required for the annual audit.
+- **Incident response**: Payment-related incidents follow the incident response plan, including containment, forensics, and notification obligations.
+- **Annual compliance audit**: An annual PCI DSS assessment is performed and must pass before the compliance attestation is renewed.
+
+### Security Testing and Vulnerability Scanning
+
+Security testing is continuous and integrated into CI/CD.
+
+| Activity | Tooling / Method | Cadence |
+| -------- | ---------------- | ------- |
+| SAST (static analysis) | Automated static analysis of source code | Every pull request and push to main |
+| DAST (dynamic analysis) | Automated scanning of running application | Weekly and pre-release |
+| SCA (software composition analysis) | Dependency and license scanning | Every pull request and daily |
+| IaC scanning | Static checks of infrastructure-as-code | Every pull request |
+| Container scanning | Image vulnerability scanning before publish | Every build |
+| Penetration testing | Independent third-party assessment | Quarterly |
+| Secret scanning | Git history and commit scanning for leaked credentials | Every push and scheduled full-history scan |
+
+Findings are recorded in a vulnerability database/tracker with owner, severity, and remediation status.
+
+**Remediation targets:**
+
+- Critical vulnerabilities: fixed within **48 hours** of confirmation.
+- High vulnerabilities: fixed within 7 days.
+- Medium vulnerabilities: fixed within 30 days.
+- Low vulnerabilities: fixed within 90 days.
+
+The goal is zero unpatched critical or high vulnerabilities in production. Exceptions require documented risk acceptance with an expiry date.
+
+### Secret Management and Rotation
+
+- **Centralized secret store**: Secrets (API keys, database credentials, signing keys, tokens) are stored in an encrypted secret management system (e.g. HashiCorp Vault or equivalent), never in source code, configuration files, or build logs.
+- **Encrypted storage**: Secrets are encrypted at rest and in transit; the backing store is access-controlled and audited.
+- **Role-based access**: Access to secrets is granted by role with least privilege; applications authenticate via workload identity rather than static shared credentials where possible.
+- **Rotation automation**: Secrets are rotated automatically on a **quarterly** schedule and immediately upon suspected compromise.
+- **Versioning and rollback**: Secret versions are retained to allow controlled rollback during rotation.
+- **Audit trail**: All secret reads, writes, and rotations are logged and retained for audit.
+- **Leakage detection**: Git scanning runs on every push and on a scheduled full-history scan. Any detected secret is treated as compromised, revoked, and rotated immediately.
+
+**Zero secrets in code** is a hard requirement. Contributors must never commit credentials, tokens, or private keys. Use environment injection or the secret manager instead.
