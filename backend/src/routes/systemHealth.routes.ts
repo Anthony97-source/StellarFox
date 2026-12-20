@@ -10,6 +10,9 @@ import {
   systemDiagnosticsQuery,
   componentStatusParam,
 } from '../schemas/endpointGroups.schemas';
+import { getPoolDiagnostics } from '../services/db/diagnostics.service';
+import { getLatestBenchmarkReport } from '../services/db/benchmark.service';
+import { getStorageReport } from '../services/db/storageOptimizer.service';
 
 const router = Router();
 
@@ -75,6 +78,7 @@ router.get(
         const start = Date.now();
         try {
           await pool.query('SELECT 1');
+          const poolDiagnostics = detailed ? getPoolDiagnostics() : undefined;
           results.push({
             name: 'database',
             status: 'healthy',
@@ -86,6 +90,10 @@ router.get(
                     totalCount: pool.totalCount,
                     idleCount: pool.idleCount,
                     waitingCount: pool.waitingCount,
+                    leakCount: poolDiagnostics?.leaks.length ?? 0,
+                    idleStats: poolDiagnostics?.idleStats,
+                    queueDepth: poolDiagnostics?.queue.depth ?? pool.waitingCount,
+                    exhaustionPrediction: poolDiagnostics?.exhaustion,
                   },
                 }
               : {}),
@@ -203,10 +211,15 @@ router.get(
       if (component === 'database') {
         try {
           await pool.query('SELECT 1');
+          const poolDiagnostics = getPoolDiagnostics();
           details = {
             totalCount: pool.totalCount,
             idleCount: pool.idleCount,
             waitingCount: pool.waitingCount,
+            leakCount: poolDiagnostics.leaks.length,
+            idleStats: poolDiagnostics.idleStats,
+            queueDepth: poolDiagnostics.queue.depth,
+            exhaustionPrediction: poolDiagnostics.exhaustion,
           };
         } catch {
           status = 'unhealthy';
@@ -291,16 +304,86 @@ router.get(
       }
 
       if (q.includeConnections) {
+        const poolDiagnostics = getPoolDiagnostics();
         diagnostics.connections = {
           database: {
             totalCount: pool.totalCount,
             idleCount: pool.idleCount,
             waitingCount: pool.waitingCount,
+            leakCount: poolDiagnostics.leaks.length,
+            idleStats: poolDiagnostics.idleStats,
+            queueDepth: poolDiagnostics.queue.depth,
+            exhaustionPrediction: poolDiagnostics.exhaustion,
           },
         };
       }
 
       res.json(diagnostics);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/v1/health/database/benchmarks:
+ *   get:
+ *     summary: Latest database benchmark results and detected regressions (admin only)
+ *     tags: [SystemHealth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Latest benchmark report
+ *       403:
+ *         description: Admin access required
+ */
+router.get(
+  '/database/benchmarks',
+  requireAuth,
+  requireAdminJwt,
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const report = await getLatestBenchmarkReport();
+      res.json({
+        ...report,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/v1/health/database/storage:
+ *   get:
+ *     summary: Database storage bloat report and optimization recommendations (admin only)
+ *     tags: [SystemHealth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Storage optimization report
+ *       403:
+ *         description: Admin access required
+ */
+router.get(
+  '/database/storage',
+  requireAuth,
+  requireAdminJwt,
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const report = await getStorageReport();
+      res.json({
+        bloat: report.bloat,
+        deadTupleRatios: report.deadTupleRatios,
+        compressionRecommendations: report.compressionRecommendations,
+        storageTrend: report.storageTrend,
+        timestamp: new Date().toISOString(),
+      });
     } catch (err) {
       next(err);
     }

@@ -2,6 +2,8 @@ import cron from 'node-cron';
 import backupService from '../services/BackupService';
 import partitioningService from '../services/PartitioningService';
 import monitoringService from '../services/MonitoringService';
+import databaseBenchmark from '../services/DatabaseBenchmarkService';
+import storageOptimization from '../services/StorageOptimizationService';
 import { Logger } from '../utils/logger';
 
 const logger = Logger.getLogger('DatabaseMaintenance');
@@ -205,6 +207,97 @@ export function scheduleBackupValidation(schedule: string = '0 1 * * 6') {
 }
 
 /**
+ * Schedule database benchmark runs
+ * Default: Daily at 2:30 AM (also runnable on deployment via env)
+ */
+export function scheduleBenchmarkRun(schedule: string = '30 2 * * *') {
+  const task = cron.schedule(schedule, async () => {
+    try {
+      logger.info('Starting scheduled database benchmark run');
+      const result = await databaseBenchmark.runBenchmarks();
+
+      const regressions = (result as any)?.regressions ?? [];
+      if (Array.isArray(regressions) && regressions.length > 0) {
+        logger.warn('Benchmark regressions detected', {
+          count: regressions.length,
+          regressions: regressions.map((r: any) => ({
+            query: r.query ?? r.name,
+            baseline_ms: r.baseline_ms ?? r.baselineMs,
+            current_ms: r.current_ms ?? r.currentMs,
+            regression_percent: r.regression_percent ?? r.regressionPercent,
+          })),
+        });
+      } else {
+        logger.info('Database benchmark run completed', {
+          regressions: 0,
+        });
+      }
+    } catch (error) {
+      logger.error('Database benchmark run failed', { error: String(error) });
+    }
+  });
+
+  logger.info('Database benchmark run scheduled', { schedule });
+  return task;
+}
+
+/**
+ * Schedule storage analysis and snapshot persistence
+ * Default: Daily at 6 AM
+ */
+export function scheduleStorageAnalysis(schedule: string = '0 6 * * *') {
+  const task = cron.schedule(schedule, async () => {
+    try {
+      logger.info('Starting storage analysis');
+      const analysis = await storageOptimization.analyzeStorage();
+
+      try {
+        if (typeof (storageOptimization as any).persistSnapshot === 'function') {
+          await (storageOptimization as any).persistSnapshot(analysis);
+        } else if (typeof (storageOptimization as any).saveSnapshot === 'function') {
+          await (storageOptimization as any).saveSnapshot(analysis);
+        }
+      } catch (persistError) {
+        logger.error('Failed to persist storage snapshot', { error: String(persistError) });
+      }
+
+      logger.info('Storage analysis completed', {
+        analysis: analysis as any,
+      });
+    } catch (error) {
+      logger.error('Storage analysis failed', { error: String(error) });
+    }
+  });
+
+  logger.info('Storage analysis scheduled', { schedule });
+  return task;
+}
+
+/**
+ * Schedule storage maintenance (safe VACUUM/REINDEX)
+ * Default: Weekly on Sunday at 4:30 AM
+ */
+export function scheduleStorageMaintenance(schedule: string = '30 4 * * 0') {
+  const task = cron.schedule(schedule, async () => {
+    try {
+      const dryRun = process.env.STORAGE_MAINTENANCE_DRY_RUN === 'true';
+      logger.info('Starting storage maintenance', { dry_run: dryRun });
+
+      const result = await storageOptimization.runMaintenance(dryRun);
+      logger.info('Storage maintenance completed', {
+        dry_run: dryRun,
+        result: result as any,
+      });
+    } catch (error) {
+      logger.error('Storage maintenance failed', { error: String(error) });
+    }
+  });
+
+  logger.info('Storage maintenance scheduled', { schedule });
+  return task;
+}
+
+/**
  * Initialize all database maintenance jobs
  */
 export function initializeDatabaseMaintenance() {
@@ -237,6 +330,17 @@ export function initializeDatabaseMaintenance() {
     jobs.push(scheduleTableAnalysis(process.env.TABLE_ANALYSIS_SCHEDULE || '0 5 * * *'));
   }
 
+  // Benchmarking jobs
+  if (process.env.ENABLE_BENCHMARKS !== 'false') {
+    jobs.push(scheduleBenchmarkRun(process.env.BENCHMARK_SCHEDULE || '30 2 * * *'));
+  }
+
+  // Storage optimization jobs
+  if (process.env.ENABLE_STORAGE_OPTIMIZATION !== 'false') {
+    jobs.push(scheduleStorageAnalysis(process.env.STORAGE_ANALYSIS_SCHEDULE || '0 6 * * *'));
+    jobs.push(scheduleStorageMaintenance(process.env.STORAGE_MAINTENANCE_SCHEDULE || '30 4 * * 0'));
+  }
+
   logger.info(`${jobs.length} database maintenance jobs initialized`);
 
   return jobs;
@@ -251,5 +355,8 @@ export default {
   scheduleAnomalyDetection,
   scheduleTableAnalysis,
   scheduleBackupValidation,
+  scheduleBenchmarkRun,
+  scheduleStorageAnalysis,
+  scheduleStorageMaintenance,
   initializeDatabaseMaintenance,
 };
