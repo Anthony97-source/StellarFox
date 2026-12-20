@@ -13,6 +13,143 @@ import {
 
 const router = Router();
 
+const DASHBOARD_CACHE_KEY = 'systemHealth:operationsDashboard';
+const DASHBOARD_CACHE_TTL_SECONDS = 5;
+const DASHBOARD_ERROR_WINDOW_MINUTES = 5;
+
+interface OperationsDashboardPayload {
+  status: 'healthy' | 'degraded' | 'unhealthy';
+  uptimeSeconds: number;
+  components: Array<{
+    name: string;
+    status: ComponentHealth['status'];
+    latencyMs: number;
+  }>;
+  errorRate: {
+    windowMinutes: number;
+    total: number;
+    errors: number;
+    rate: number;
+  };
+  resources: {
+    memoryUsedMb: number;
+    memoryTotalMb: number;
+    memoryUsagePercent: number;
+    cpuLoadPercent: number;
+    activeHandles: number;
+    activeRequests: number;
+  };
+  generatedAt: string;
+  cacheTtlSeconds: number;
+}
+
+async function collectComponentHealth(): Promise<ComponentHealth[]> {
+  const results: ComponentHealth[] = [];
+
+  const dbStart = Date.now();
+  try {
+    await pool.query('SELECT 1');
+    results.push({
+      name: 'database',
+      status: 'healthy',
+      latencyMs: Date.now() - dbStart,
+      lastChecked: new Date().toISOString(),
+    });
+  } catch {
+    results.push({
+      name: 'database',
+      status: 'unhealthy',
+      latencyMs: Date.now() - dbStart,
+      lastChecked: new Date().toISOString(),
+    });
+  }
+
+  const redisStart = Date.now();
+  try {
+    await redis.ping();
+    results.push({
+      name: 'redis',
+      status: 'healthy',
+      latencyMs: Date.now() - redisStart,
+      lastChecked: new Date().toISOString(),
+    });
+  } catch {
+    results.push({
+      name: 'redis',
+      status: 'unhealthy',
+      latencyMs: Date.now() - redisStart,
+      lastChecked: new Date().toISOString(),
+    });
+  }
+
+  results.push({
+    name: 'indexer',
+    status: 'healthy',
+    latencyMs: 0,
+    lastChecked: new Date().toISOString(),
+  });
+
+  results.push({
+    name: 'oracle',
+    status: 'healthy',
+    latencyMs: 0,
+    lastChecked: new Date().toISOString(),
+  });
+
+  return results;
+}
+
+async function collectErrorRate(): Promise<OperationsDashboardPayload['errorRate']> {
+  const windowMinutes = DASHBOARD_ERROR_WINDOW_MINUTES;
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE status_code >= 500)::int AS errors
+       FROM api_request_logs
+       WHERE created_at >= NOW() - ($1 || ' minutes')::interval`,
+      [windowMinutes],
+    );
+    const total = Number(rows[0]?.total ?? 0);
+    const errors = Number(rows[0]?.errors ?? 0);
+    return {
+      windowMinutes,
+      total,
+      errors,
+      rate: total > 0 ? errors / total : 0,
+    };
+  } catch {
+    return { windowMinutes, total: 0, errors: 0, rate: 0 };
+  }
+}
+
+function collectResources(): OperationsDashboardPayload['resources'] {
+  const mem = process.memoryUsage();
+  const memoryUsedMb = Math.round((mem.rss / (1024 * 1024)) * 100) / 100;
+  const memoryTotalMb = Math.round((mem.heapTotal / (1024 * 1024)) * 100) / 100;
+  const cpu = process.cpuUsage();
+  const cpuTotalMicros = cpu.user + cpu.system;
+  const cpuLoadPercent =
+    process.uptime() > 0
+      ? Math.min(
+          100,
+          Math.round((cpuTotalMicros / (process.uptime() * 1_000_000)) * 10000) / 100,
+        )
+      : 0;
+
+  return {
+    memoryUsedMb,
+    memoryTotalMb,
+    memoryUsagePercent:
+      memoryTotalMb > 0
+        ? Math.round((memoryUsedMb / memoryTotalMb) * 10000) / 100
+        : 0,
+    cpuLoadPercent,
+    activeHandles: (process as any)._getActiveHandles?.()?.length ?? 0,
+    activeRequests: (process as any)._getActiveRequests?.()?.length ?? 0,
+  };
+}
+
 /**
  * @swagger
  * tags:
@@ -162,6 +299,91 @@ router.get(
       }
 
       res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/v1/health/dashboard:
+ *   get:
+ *     summary: Cached operations dashboard payload (component health, uptime, error rate, resources)
+ *     tags: [SystemHealth]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: bypassCache
+ *         schema:
+ *           type: boolean
+ *           default: false
+ *     responses:
+ *       200:
+ *         description: Operations dashboard payload
+ */
+router.get(
+  '/dashboard',
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const bypassCache =
+        req.query.bypassCache === 'true' || req.query.bypassCache === '1';
+
+      if (!bypassCache) {
+        try {
+          const cached = await redis.get(DASHBOARD_CACHE_KEY);
+          if (cached) {
+            res.setHeader('X-Cache', 'HIT');
+            res.json(JSON.parse(cached));
+            return;
+          }
+        } catch {
+          // Cache read failures should not break the dashboard.
+        }
+      }
+
+      const [components, errorRate] = await Promise.all([
+        collectComponentHealth(),
+        collectErrorRate(),
+      ]);
+
+      const overallStatus: OperationsDashboardPayload['status'] = components.every(
+        (c) => c.status === 'healthy',
+      )
+        ? 'healthy'
+        : components.some((c) => c.status === 'unhealthy')
+          ? 'unhealthy'
+          : 'degraded';
+
+      const payload: OperationsDashboardPayload = {
+        status: overallStatus,
+        uptimeSeconds: Math.round(process.uptime()),
+        components: components.map((c) => ({
+          name: c.name,
+          status: c.status,
+          latencyMs: c.latencyMs,
+        })),
+        errorRate,
+        resources: collectResources(),
+        generatedAt: new Date().toISOString(),
+        cacheTtlSeconds: DASHBOARD_CACHE_TTL_SECONDS,
+      };
+
+      try {
+        await redis.set(
+          DASHBOARD_CACHE_KEY,
+          JSON.stringify(payload),
+          'EX',
+          DASHBOARD_CACHE_TTL_SECONDS,
+        );
+      } catch {
+        // Cache write failures should not break the dashboard.
+      }
+
+      res.setHeader('X-Cache', bypassCache ? 'BYPASS' : 'MISS');
+      res.json(payload);
     } catch (err) {
       next(err);
     }

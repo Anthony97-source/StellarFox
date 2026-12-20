@@ -22,6 +22,7 @@ import {
   slowRequestsTotal,
   SLOW_REQUEST_THRESHOLD_MS,
 } from '../services/metrics.service';
+import { traceSampler } from '../services/trace-sampling.service';
 
 // ── Route-label helpers ───────────────────────────────────────────────────────
 
@@ -62,9 +63,20 @@ function routeLabel(req: Request): string {
  */
 export function httpMetrics(req: Request, res: Response, next: NextFunction): void {
   const endTimer = httpRequestDuration.startTimer();
+  const startMs = Date.now();
+
+  // Head-based sampling decision at request entry, using rates derived from
+  // the current error rate and latency profile (adaptive sampling).
+  const route = routeLabel(req);
+  const sampling = traceSampler.startTrace({
+    method: req.method,
+    route,
+    path: req.path,
+  });
+  (req as any).traceSampling = sampling;
 
   res.on('finish', () => {
-    const route = routeLabel(req);
+    const durationMs = Date.now() - startMs;
     const labels = {
       method: req.method,
       route,
@@ -72,6 +84,15 @@ export function httpMetrics(req: Request, res: Response, next: NextFunction): vo
     };
     endTimer(labels);
     httpRequestsTotal.inc(labels);
+
+    // Tail-based decision: retain traces that error or exceed the latency
+    // threshold even when the head-based decision was to drop them.
+    traceSampler.finishTrace(sampling, {
+      statusCode: res.statusCode,
+      durationMs,
+      isError: res.statusCode >= 500,
+      isSlow: durationMs >= SLOW_REQUEST_THRESHOLD_MS,
+    });
   });
 
   next();
@@ -133,6 +154,8 @@ export function requestTimeout(timeoutMs: number = 30_000) {
     const timer = setTimeout(() => {
       if (res.headersSent) return; // Response already started — nothing to do.
       const route = routeLabel(req);
+      // Timeouts are important transactions — always retain their traces.
+      traceSampler.markImportant((req as any).traceSampling, 'timeout');
       logger.error(
         {
           method: req.method,

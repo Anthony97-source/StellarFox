@@ -7,8 +7,13 @@ import {
   softDeleteOldNotifications,
   archiveFailedDistributions,
   cleanupOldBlockchainEvents,
+  pruneExpiredAnomalyDetections,
+  pruneExpiredLogInsights,
+  pruneExpiredTraceSamplingStats,
 } from '../services/cron.service';
 import { withDistributedLock } from '../utils/distributedLock';
+import { runLogAnalysis } from '../services/logAnalysis.service';
+import { refreshBaselines, detectAnomalies } from '../services/anomalyDetection.service';
 
 export function startCleanupCron(): void {
   if (process.env.CLEANUP_CRON_DISABLED === 'true') {
@@ -70,5 +75,40 @@ export function startCleanupCron(): void {
 
   cron.schedule('0 4 * * *', cleanupBlockchainEventsWithLock);
 
-  logger.info('Cleanup cron jobs scheduled (sessions/tokens: hourly, notifications: daily, distributions/blockchain-events: weekly/daily)');
+  // Every 15 minutes — log analysis and insights generation
+  // Lock TTL: 20 minutes (longer than cron interval)
+  const logAnalysisWithLock = withDistributedLock('logAnalysis', 20 * 60, async () => {
+    const result = await runLogAnalysis();
+    logger.info({ result }, 'logAnalysis: completed');
+  });
+
+  cron.schedule('*/15 * * * *', logAnalysisWithLock);
+
+  // Every 5 minutes — anomaly baseline refresh and detection
+  // Lock TTL: 10 minutes (longer than cron interval)
+  const anomalyDetectionWithLock = withDistributedLock('anomalyDetection', 10 * 60, async () => {
+    const baselines = await refreshBaselines();
+    const detections = await detectAnomalies();
+    logger.info({ baselines, detections }, 'anomalyDetection: completed');
+  });
+
+  cron.schedule('*/5 * * * *', anomalyDetectionWithLock);
+
+  // Daily at 05:00 — prune expired anomaly detections, log insights and trace sampling stats
+  // Lock TTL: 2 hours (longer than daily interval margin)
+  const pruneObservabilityDataWithLock = withDistributedLock('pruneObservabilityData', 2 * 60 * 60, async () => {
+    const anomalyDetections = await pruneExpiredAnomalyDetections();
+    const logInsights = await pruneExpiredLogInsights();
+    const traceSamplingStats = await pruneExpiredTraceSamplingStats();
+    logger.info(
+      { anomalyDetections, logInsights, traceSamplingStats },
+      'pruneObservabilityData: completed',
+    );
+  });
+
+  cron.schedule('0 5 * * *', pruneObservabilityDataWithLock);
+
+  logger.info(
+    'Cleanup cron jobs scheduled (sessions/tokens: hourly, notifications: daily, distributions/blockchain-events: weekly/daily, log-analysis: 15m, anomaly-detection: 5m, observability-prune: daily)',
+  );
 }

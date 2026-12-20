@@ -123,6 +123,175 @@ router.get(
 );
 
 /**
+ * GET /security/dashboard
+ * Aggregated security dashboard data (admin only)
+ * Summarizes recent scan results, policy violations, audit-log activity
+ * and security-anomaly findings for the security dashboard.
+ */
+router.get(
+  '/dashboard',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const windowHours = Math.min(
+        Math.max(parseInt((req.query.windowHours as string) || '24', 10) || 24, 1),
+        168,
+      );
+      const since = new Date(Date.now() - windowHours * 60 * 60 * 1000);
+
+      // Recent scan results
+      let recentScans: any[] = [];
+      try {
+        const scanServiceAny = scanService as any;
+        if (typeof scanServiceAny.listScans === 'function') {
+          recentScans = (await scanServiceAny.listScans({ since, limit: 50 })) || [];
+        } else if (typeof scanServiceAny.getRecentScans === 'function') {
+          recentScans = (await scanServiceAny.getRecentScans(since, 50)) || [];
+        }
+      } catch (err) {
+        logger.warn('Security dashboard: failed to load recent scans', { error: err });
+      }
+
+      const scanSummary = {
+        total: recentScans.length,
+        byType: {} as Record<string, number>,
+        byStatus: {} as Record<string, number>,
+        totalVulnerabilities: 0,
+        bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } as Record<string, number>,
+        latestScanAt: null as string | null,
+      };
+
+      for (const scan of recentScans) {
+        if (scan?.type) {
+          scanSummary.byType[scan.type] = (scanSummary.byType[scan.type] || 0) + 1;
+        }
+        if (scan?.status) {
+          scanSummary.byStatus[scan.status] = (scanSummary.byStatus[scan.status] || 0) + 1;
+        }
+        if (scan?.startedAt) {
+          const startedAt = new Date(scan.startedAt).toISOString();
+          if (!scanSummary.latestScanAt || startedAt > scanSummary.latestScanAt) {
+            scanSummary.latestScanAt = startedAt;
+          }
+        }
+        const vulnCount =
+          typeof scan?.vulnerabilityCount === 'number'
+            ? scan.vulnerabilityCount
+            : Array.isArray(scan?.vulnerabilities)
+              ? scan.vulnerabilities.length
+              : 0;
+        scanSummary.totalVulnerabilities += vulnCount;
+
+        const vulns = Array.isArray(scan?.vulnerabilities) ? scan.vulnerabilities : [];
+        for (const vuln of vulns) {
+          const severity = String(vuln?.severity || 'info').toLowerCase();
+          if (severity in scanSummary.bySeverity) {
+            scanSummary.bySeverity[severity] += 1;
+          } else {
+            scanSummary.bySeverity.info += 1;
+          }
+        }
+      }
+
+      // Policy violations and audit-log activity
+      let auditLog: any[] = [];
+      try {
+        auditLog = (await abacService.getABACAuditLog(undefined, 500)) || [];
+      } catch (err) {
+        logger.warn('Security dashboard: failed to load audit log', { error: err });
+      }
+
+      const recentAudit = auditLog.filter((entry) => {
+        const ts = entry?.timestamp || entry?.createdAt;
+        return ts ? new Date(ts) >= since : true;
+      });
+
+      const policyViolations = recentAudit.filter((entry) => {
+        const decision = String(entry?.decision || entry?.effect || '').toLowerCase();
+        const outcome = String(entry?.outcome || entry?.result || '').toLowerCase();
+        return (
+          decision === 'deny' ||
+          decision === 'denied' ||
+          outcome === 'denied' ||
+          outcome === 'violation' ||
+          entry?.violation === true
+        );
+      });
+
+      const auditSummary = {
+        totalEvents: recentAudit.length,
+        policyViolations: policyViolations.length,
+        byDecision: {} as Record<string, number>,
+        byAction: {} as Record<string, number>,
+        recentViolations: policyViolations.slice(0, 10).map((entry) => ({
+          id: entry?.id,
+          timestamp: entry?.timestamp || entry?.createdAt,
+          subject: entry?.subject,
+          action: entry?.action,
+          resource: entry?.resource,
+          decision: entry?.decision || entry?.effect,
+          reason: entry?.reason,
+        })),
+      };
+
+      for (const entry of recentAudit) {
+        const decision = String(entry?.decision || entry?.effect || 'unknown').toLowerCase();
+        auditSummary.byDecision[decision] = (auditSummary.byDecision[decision] || 0) + 1;
+        const action = String(entry?.action || 'unknown');
+        auditSummary.byAction[action] = (auditSummary.byAction[action] || 0) + 1;
+      }
+
+      // Security-anomaly findings
+      let anomalies: any[] = [];
+      try {
+        const scanServiceAny = scanService as any;
+        if (typeof scanServiceAny.getSecurityAnomalies === 'function') {
+          anomalies = (await scanServiceAny.getSecurityAnomalies(since)) || [];
+        } else if (typeof scanServiceAny.detectAnomalies === 'function') {
+          anomalies = (await scanServiceAny.detectAnomalies(since)) || [];
+        }
+      } catch (err) {
+        logger.warn('Security dashboard: failed to load security anomalies', { error: err });
+      }
+
+      const anomalySummary = {
+        total: anomalies.length,
+        bySeverity: { critical: 0, high: 0, medium: 0, low: 0 } as Record<string, number>,
+        recent: anomalies.slice(0, 10).map((anomaly) => ({
+          id: anomaly?.id,
+          timestamp: anomaly?.timestamp || anomaly?.detectedAt,
+          type: anomaly?.type || anomaly?.category,
+          severity: anomaly?.severity,
+          description: anomaly?.description || anomaly?.message,
+          source: anomaly?.source,
+        })),
+      };
+
+      for (const anomaly of anomalies) {
+        const severity = String(anomaly?.severity || 'low').toLowerCase();
+        if (severity in anomalySummary.bySeverity) {
+          anomalySummary.bySeverity[severity] += 1;
+        } else {
+          anomalySummary.bySeverity.low += 1;
+        }
+      }
+
+      res.json({
+        generatedAt: new Date().toISOString(),
+        windowHours,
+        since: since.toISOString(),
+        scans: scanSummary,
+        audit: auditSummary,
+        anomalies: anomalySummary,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
  * POST /security/policies
  * Create an ABAC policy (admin only)
  */

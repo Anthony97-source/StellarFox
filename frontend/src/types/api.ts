@@ -211,6 +211,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/observability/dashboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List available observability dashboards */
+        get: operations["listDashboards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/dashboards/{dashboard_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a dashboard with current metric data */
+        get: operations["getDashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/anomalies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List detected anomalies */
+        get: operations["listAnomalies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/suppression-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List alert suppression rules */
+        get: operations["listSuppressionRules"];
+        put?: never;
+        /** Create an alert suppression rule */
+        post: operations["createSuppressionRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/log-insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List insights extracted from logs */
+        get: operations["listLogInsights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/trace-sampling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get current trace sampling status */
+        get: operations["getTraceSamplingStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -304,6 +407,137 @@ export interface components {
             /** @example error */
             status?: string;
             message?: string;
+        };
+        /** @description Time-series point used by observability dashboards */
+        MetricPoint: {
+            /** Format: date-time */
+            timestamp?: string;
+            value?: number;
+            /** @description Optional label for the series (e.g. endpoint, region) */
+            label?: string;
+        };
+        /** @description Single panel within an observability dashboard */
+        DashboardPanel: {
+            id?: string;
+            title?: string;
+            /** @enum {string} */
+            type?: "line" | "bar" | "area" | "stat" | "table" | "gauge" | "heatmap";
+            metric?: string;
+            unit?: string;
+            series?: components["schemas"]["MetricPoint"][];
+            /** @description Thresholds used to colour the panel (warning/critical) */
+            thresholds?: {
+                warning?: number;
+                critical?: number;
+            };
+            /** @description Whether the panel is visible on narrow (mobile) viewports */
+            mobile_visible?: boolean;
+        };
+        /** @description Observability dashboard definition and current data */
+        Dashboard: {
+            id?: string;
+            /** @enum {string} */
+            category?: "operations" | "performance" | "business" | "security" | "slo" | "cost";
+            title?: string;
+            description?: string;
+            panels?: components["schemas"]["DashboardPanel"][];
+            /** Format: date-time */
+            generated_at?: string;
+            /** @description Suggested refresh interval in seconds (target < 5s) */
+            refresh_interval_seconds?: number;
+            /** @description Server-side render/load time in milliseconds (target < 2000ms) */
+            load_time_ms?: number;
+        };
+        /** @description SLO/SLA compliance summary */
+        SloStatus: {
+            name?: string;
+            target_percent?: number;
+            current_percent?: number;
+            /** @enum {string} */
+            status?: "healthy" | "at_risk" | "breached";
+            error_budget_remaining_percent?: number;
+            window?: string;
+        };
+        /** @description Detected anomaly produced by the ML detector */
+        AnomalyDetection: {
+            id?: string;
+            /** @enum {string} */
+            metric?: "traffic" | "latency" | "error_rate" | "throughput" | "cost" | "other";
+            /** @enum {string} */
+            severity?: "low" | "medium" | "high" | "critical";
+            /** Format: date-time */
+            detected_at?: string;
+            observed_value?: number;
+            baseline_value?: number;
+            /** @description Standard deviations from the established baseline */
+            deviation_score?: number;
+            /** @description Model confidence in the detection (0-1) */
+            confidence?: number;
+            /** @description Whether the anomaly was suppressed by a matching rule */
+            suppressed?: boolean;
+            suppression_rule_id?: string | null;
+            description?: string;
+            /** @description Suggested remediation or next step */
+            recommendation?: string;
+        };
+        /** @description Rule that suppresses alerts for known/expected patterns */
+        AlertSuppressionRule: {
+            id?: string;
+            name?: string;
+            /** @description Metric or pattern the rule applies to */
+            pattern?: string;
+            /** @enum {string} */
+            match_type?: "exact" | "regex" | "threshold" | "schedule";
+            /** @description Optional time window during which the rule is active (e.g. maintenance) */
+            active_from?: string | null;
+            active_until?: string | null;
+            enabled?: boolean;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Insight extracted from log analysis */
+        LogInsight: {
+            id?: string;
+            /** @enum {string} */
+            category?: "error_pattern" | "performance_bottleneck" | "security_anomaly" | "other";
+            /** @enum {string} */
+            severity?: "info" | "low" | "medium" | "high" | "critical";
+            title?: string;
+            summary?: string;
+            /** @description Number of log entries matching the detected pattern */
+            occurrences?: number;
+            /** Format: date-time */
+            first_seen?: string;
+            /** Format: date-time */
+            last_seen?: string;
+            /** @description Suggested root cause */
+            root_cause?: string;
+            /** @description Actionable recommendation for improvement */
+            recommendation?: string;
+            /** @description Sample log lines supporting the insight */
+            sample_logs?: string[];
+            confidence?: number;
+        };
+        /** @description Trace sampling configuration and effectiveness */
+        TraceSamplingStatus: {
+            /** @enum {string} */
+            strategy?: "head" | "tail" | "adaptive" | "hybrid";
+            /** @description Base sampling rate (0-1) */
+            base_sample_rate?: number;
+            /** @description Effective sampling rate after adaptive adjustment (0-1) */
+            effective_sample_rate?: number;
+            /** @description Sampling rate applied to error traces (0-1) */
+            error_sample_rate?: number;
+            /** @description Sampling rate applied to slow/latency-spike traces (0-1) */
+            latency_sample_rate?: number;
+            /** @description Percentage of important transactions lost to sampling (target < 10%) */
+            important_trace_loss_percent?: number;
+            /** @description Estimated storage cost savings percentage */
+            storage_cost_savings_percent?: number;
+            /** Format: date-time */
+            updated_at?: string;
         };
     };
     responses: never;
@@ -754,6 +988,198 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listDashboards: {
+        parameters: {
+            query?: {
+                category?: "operations" | "performance" | "business" | "security" | "slo" | "cost";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of dashboards */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dashboard"][];
+                };
+            };
+        };
+    };
+    getDashboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dashboard_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dashboard with current data */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dashboard"];
+                };
+            };
+            /** @description Dashboard not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listAnomalies: {
+        parameters: {
+            query?: {
+                metric?: "traffic" | "latency" | "error_rate" | "throughput" | "cost" | "other";
+                severity?: "low" | "medium" | "high" | "critical";
+                include_suppressed?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of detected anomalies */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnomalyDetection"][];
+                };
+            };
+        };
+    };
+    listSuppressionRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of suppression rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertSuppressionRule"][];
+                };
+            };
+        };
+    };
+    createSuppressionRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    pattern: string;
+                    /** @enum {string} */
+                    match_type?: "exact" | "regex" | "threshold" | "schedule";
+                    active_from?: string | null;
+                    active_until?: string | null;
+                    enabled?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Suppression rule created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertSuppressionRule"];
+                };
+            };
+            /** @description Invalid request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listLogInsights: {
+        parameters: {
+            query?: {
+                category?: "error_pattern" | "performance_bottleneck" | "security_anomaly" | "other";
+                severity?: "info" | "low" | "medium" | "high" | "critical";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of log insights */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogInsight"][];
+                };
+            };
+        };
+    };
+    getTraceSamplingStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current trace sampling status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceSamplingStatus"];
                 };
             };
         };
