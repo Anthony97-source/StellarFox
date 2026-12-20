@@ -9,6 +9,15 @@ import {
   cleanupOldBlockchainEvents,
 } from '../services/cron.service';
 import { withDistributedLock } from '../utils/distributedLock';
+import {
+  runSyntheticMonitoring,
+  evaluateSlos,
+  generateMonthlySloReports,
+  ingestCostData,
+  purgeSyntheticCheckResults,
+  purgeRumEvents,
+  purgeCostRecords,
+} from '../services/observability.cron.service';
 
 export function startCleanupCron(): void {
   if (process.env.CLEANUP_CRON_DISABLED === 'true') {
@@ -70,5 +79,72 @@ export function startCleanupCron(): void {
 
   cron.schedule('0 4 * * *', cleanupBlockchainEventsWithLock);
 
-  logger.info('Cleanup cron jobs scheduled (sessions/tokens: hourly, notifications: daily, distributions/blockchain-events: weekly/daily)');
+  // Daily at 05:00 — purge observability data past retention
+  // synthetic_check_results and rum_events: 90 days; cost_records: 24 months
+  // Lock TTL: 2 hours (longer than daily interval margin)
+  const cleanupObservabilityWithLock = withDistributedLock('cleanupObservability', 2 * 60 * 60, async () => {
+    const syntheticCheckResults = await purgeSyntheticCheckResults(90);
+    const rumEvents = await purgeRumEvents(90);
+    const costRecords = await purgeCostRecords(24);
+    logger.info(
+      { syntheticCheckResults, rumEvents, costRecords },
+      'cleanupObservability: completed',
+    );
+  });
+
+  cron.schedule('0 5 * * *', cleanupObservabilityWithLock);
+
+  // Every minute — synthetic monitoring across configured regions
+  // Lock TTL: 90 seconds (longer than the 1 minute interval)
+  if (process.env.SYNTHETIC_MONITORING_ENABLED !== 'false') {
+    const syntheticMonitoringWithLock = withDistributedLock('syntheticMonitoring', 90, async () => {
+      const summary = await runSyntheticMonitoring();
+      logger.info(summary, 'syntheticMonitoring: completed');
+    });
+
+    cron.schedule('* * * * *', syntheticMonitoringWithLock);
+  } else {
+    logger.info('Synthetic monitoring disabled via SYNTHETIC_MONITORING_ENABLED');
+  }
+
+  // SLO evaluation — default every 5 minutes
+  // Lock TTL: 10 minutes (longer than the default interval)
+  if (process.env.SLO_TRACKING_ENABLED !== 'false') {
+    const sloEvaluationWithLock = withDistributedLock('sloEvaluation', 10 * 60, async () => {
+      const summary = await evaluateSlos();
+      logger.info(summary, 'sloEvaluation: completed');
+    });
+
+    cron.schedule(process.env.SLO_EVALUATION_CRON || '*/5 * * * *', sloEvaluationWithLock);
+  } else {
+    logger.info('SLO tracking disabled via SLO_TRACKING_ENABLED');
+  }
+
+  // Monthly SLO compliance reports — default 1st of month at 06:00
+  // Lock TTL: 6 hours (longer than the monthly interval margin)
+  if (process.env.SLO_TRACKING_ENABLED !== 'false') {
+    const sloMonthlyReportWithLock = withDistributedLock('sloMonthlyReport', 6 * 60 * 60, async () => {
+      const summary = await generateMonthlySloReports();
+      logger.info(summary, 'sloMonthlyReport: completed');
+    });
+
+    cron.schedule(process.env.SLO_MONTHLY_REPORT_CRON || '0 6 1 * *', sloMonthlyReportWithLock);
+  }
+
+  // Daily cost ingestion — default 06:30
+  // Lock TTL: 2 hours (longer than the daily interval margin)
+  if (process.env.COST_MONITORING_ENABLED !== 'false') {
+    const costIngestionWithLock = withDistributedLock('costIngestion', 2 * 60 * 60, async () => {
+      const summary = await ingestCostData();
+      logger.info(summary, 'costIngestion: completed');
+    });
+
+    cron.schedule(process.env.COST_INGESTION_CRON || '30 6 * * *', costIngestionWithLock);
+  } else {
+    logger.info('Cost monitoring disabled via COST_MONITORING_ENABLED');
+  }
+
+  logger.info(
+    'Cleanup cron jobs scheduled (sessions/tokens: hourly, notifications: daily, distributions/blockchain-events: weekly/daily, observability purge: daily, synthetic monitoring: every minute, SLO evaluation: every 5 minutes, SLO reports: monthly, cost ingestion: daily)',
+  );
 }
