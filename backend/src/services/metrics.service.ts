@@ -726,6 +726,155 @@ export const SLOW_REQUEST_THRESHOLD_MS = 1000;
 /** DB queries taking longer than this (ms) are counted as slow and logged. */
 export const SLOW_QUERY_THRESHOLD_MS = 500;
 
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Dashboards ──────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking dashboard data cache hits. */
+export const dashboardCacheHitsTotal = new Counter({
+  name: 'observability_dashboard_cache_hits_total',
+  help: 'Total number of dashboard data cache hits',
+  labelNames: ['dashboard'] as const,
+});
+
+/** Counter tracking dashboard data cache misses. */
+export const dashboardCacheMissesTotal = new Counter({
+  name: 'observability_dashboard_cache_misses_total',
+  help: 'Total number of dashboard data cache misses',
+  labelNames: ['dashboard'] as const,
+});
+
+/** Histogram tracking dashboard render latency in seconds. */
+export const dashboardRenderLatency = new Histogram({
+  name: 'observability_dashboard_render_latency_seconds',
+  help: 'Latency of dashboard data rendering in seconds',
+  labelNames: ['dashboard'] as const,
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5],
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Anomaly Detection ───────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking anomalies detected, labeled by metric and severity. */
+export const anomaliesDetectedTotal = new Counter({
+  name: 'observability_anomalies_detected_total',
+  help: 'Total number of anomalies detected',
+  labelNames: ['metric', 'severity'] as const,
+});
+
+/** Counter tracking alerts suppressed due to known patterns. */
+export const anomalyAlertsSuppressedTotal = new Counter({
+  name: 'observability_anomaly_alerts_suppressed_total',
+  help: 'Total number of anomaly alerts suppressed',
+  labelNames: ['metric', 'reason'] as const,
+});
+
+/** Gauge tracking the estimated accuracy of the anomaly detection model (0-1). */
+export const anomalyModelAccuracy = new Gauge({
+  name: 'observability_anomaly_model_accuracy',
+  help: 'Estimated accuracy of the anomaly detection model (0-1)',
+  labelNames: ['metric'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Log Insights ────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking log insights generated, labeled by insight category. */
+export const logInsightsGeneratedTotal = new Counter({
+  name: 'observability_log_insights_generated_total',
+  help: 'Total number of log insights generated',
+  labelNames: ['category'] as const,
+});
+
+/** Counter tracking root cause suggestions produced. */
+export const logRootCauseSuggestionsTotal = new Counter({
+  name: 'observability_log_root_cause_suggestions_total',
+  help: 'Total number of root cause suggestions produced',
+  labelNames: ['category'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Trace Sampling ──────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking traces sampled at the head of the request. */
+export const tracesHeadSampledTotal = new Counter({
+  name: 'observability_traces_head_sampled_total',
+  help: 'Total number of traces sampled via head-based sampling',
+});
+
+/** Counter tracking traces retained by tail-based sampling. */
+export const tracesTailRetainedTotal = new Counter({
+  name: 'observability_traces_tail_retained_total',
+  help: 'Total number of traces retained by tail-based sampling',
+  labelNames: ['reason'] as const,
+});
+
+/** Counter tracking traces dropped by the sampler. */
+export const tracesDroppedTotal = new Counter({
+  name: 'observability_traces_dropped_total',
+  help: 'Total number of traces dropped by the sampler',
+  labelNames: ['reason'] as const,
+});
+
+/** Gauge tracking the ratio of important transactions lost to sampling (0-1). */
+export const importantTraceLossRatio = new Gauge({
+  name: 'observability_important_trace_loss_ratio',
+  help: 'Ratio of important transactions lost to trace sampling (0-1)',
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Instrumentation Helpers ─────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+export function recordDashboardCacheHit(dashboard: string): void {
+  dashboardCacheHitsTotal.inc({ dashboard });
+}
+
+export function recordDashboardCacheMiss(dashboard: string): void {
+  dashboardCacheMissesTotal.inc({ dashboard });
+}
+
+export function recordDashboardRenderLatency(dashboard: string, seconds: number): void {
+  dashboardRenderLatency.observe({ dashboard }, seconds);
+}
+
+export function recordAnomalyDetected(metric: string, severity: string): void {
+  anomaliesDetectedTotal.inc({ metric, severity });
+}
+
+export function recordAnomalyAlertSuppressed(metric: string, reason: string): void {
+  anomalyAlertsSuppressedTotal.inc({ metric, reason });
+}
+
+export function setAnomalyModelAccuracy(metric: string, accuracy: number): void {
+  anomalyModelAccuracy.set({ metric }, accuracy);
+}
+
+export function recordLogInsightGenerated(category: string): void {
+  logInsightsGeneratedTotal.inc({ category });
+}
+
+export function recordLogRootCauseSuggestion(category: string): void {
+  logRootCauseSuggestionsTotal.inc({ category });
+}
+
+export function recordTraceHeadSampled(): void {
+  tracesHeadSampledTotal.inc();
+}
+
+export function recordTraceTailRetained(reason: string): void {
+  tracesTailRetainedTotal.inc({ reason });
+}
+
+export function recordTraceDropped(reason: string): void {
+  tracesDroppedTotal.inc({ reason });
+}
+
+export function setImportantTraceLossRatio(ratio: number): void {
+  importantTraceLossRatio.set(ratio);
 /** DR RTO target in seconds (1 hour). */
 export const DR_RTO_TARGET_SECONDS = 3600;
 

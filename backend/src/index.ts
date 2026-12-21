@@ -62,6 +62,10 @@ import { installQueryMonitor } from "./middleware/query-monitoring";
 import { getCircuitBreakerStatus } from "./utils/circuitBreaker";
 import { initConnectionPoolMonitor, getConnectionPoolMonitor } from "./services/connectionPoolMonitor.service";
 import connectionPoolRouter from "./routes/connection-pool.routes";
+import observabilityRouter from "./routes/observability.routes";
+import { initTraceSampling } from "./services/traceSampling.service";
+import { startLogAnalysisCron } from "./cron/logAnalysis.cron";
+import { startAnomalyDetectionCron } from "./cron/anomalyDetection.cron";
 import complianceRouter from "./routes/compliance.routes";
 import paymentsRouter from "./routes/payments.routes";
 import securityRouter from "./routes/security.routes";
@@ -94,6 +98,9 @@ const poolMonitor = initConnectionPoolMonitor(pool, {
   },
 });
 poolMonitor.start();
+
+// Initialise adaptive trace sampling (head-based + tail-based) before traffic arrives
+initTraceSampling();
 
 const app = express();
 
@@ -257,6 +264,7 @@ app.use("/api/v1", apiV1Router);
 app.use("/api/batch", batchRouter);
 app.use("/api/v1/health", systemHealthRouter);
 app.use("/api/pool", connectionPoolRouter);
+app.use("/api/observability", observabilityRouter);
 app.use("/api/deployment", deploymentRouter);
 app.post("/trading/bet", (_req, res) => res.json({ ok: true }));
 app.post("/wallet/withdraw", (_req, res) => res.json({ ok: true }));
@@ -309,6 +317,8 @@ const server = app.listen(PORT, () => {
   // never throws — a Redis blip must not prevent the API from serving traffic.
   void initJobQueues();
   startWebhookRetryCron();
+  startLogAnalysisCron();
+  startAnomalyDetectionCron();
   startComplianceCron();
   startSecretRotationCron();
 });

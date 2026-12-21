@@ -1181,6 +1181,238 @@ export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
 export type NewWebhookDelivery = typeof webhookDeliveries.$inferInsert;
 
 // ---------------------------------------------------------------------------
+// Observability: anomaly detection, log insights, trace sampling
+// ---------------------------------------------------------------------------
+
+/** Learned baselines for anomaly detection (traffic, latency, error rate, ...) */
+export const anomalyBaselines = pgTable(
+  'anomaly_baselines',
+  {
+    id: serial('id').primaryKey(),
+    metric_name: text('metric_name').notNull(),
+    service_name: text('service_name').notNull().default('default'),
+    /** 'traffic' | 'latency' | 'error_rate' | 'custom' */
+    metric_type: text('metric_type').notNull().default('custom'),
+    /** 'hourly' | 'daily' | 'weekly' */
+    window: text('window').notNull().default('hourly'),
+    mean: numeric('mean').notNull().default('0'),
+    std_dev: numeric('std_dev').notNull().default('0'),
+    min_value: numeric('min_value').notNull().default('0'),
+    max_value: numeric('max_value').notNull().default('0'),
+    p50: numeric('p50').notNull().default('0'),
+    p95: numeric('p95').notNull().default('0'),
+    p99: numeric('p99').notNull().default('0'),
+    sample_count: integer('sample_count').notNull().default(0),
+    /** Number of observations used to (re)train the baseline */
+    training_samples: integer('training_samples').notNull().default(0),
+    /** Accuracy of the model on the training set (0-1) */
+    accuracy: numeric('accuracy', { precision: 5, scale: 4 }),
+    last_trained_at: timestamp('last_trained_at', { withTimezone: true }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    metric_service_window_idx: uniqueIndex('anomaly_baselines_metric_service_window_idx').on(
+      table.metric_name,
+      table.service_name,
+      table.window,
+    ),
+    metric_type_idx: index('anomaly_baselines_metric_type_idx').on(table.metricType),
+  }),
+);
+
+/** Individual anomaly detections produced by the detector */
+export const anomalyDetections = pgTable(
+  'anomaly_detections',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    baseline_id: integer('baseline_id').references(() => anomalyBaselines.id, { onDelete: 'set null' }),
+    metric_name: text('metric_name').notNull(),
+    service_name: text('service_name').notNull().default('default'),
+    metric_type: text('metric_type').notNull().default('custom'),
+    observed_value: numeric('observed_value').notNull(),
+    expected_value: numeric('expected_value').notNull(),
+    /** Signed deviation in standard deviations from the baseline mean */
+    z_score: numeric('z_score').notNull().default('0'),
+    /** 'low' | 'medium' | 'high' | 'critical' */
+    severity: text('severity').notNull().default('medium'),
+    /** Confidence of the detection (0-1) */
+    confidence: numeric('confidence', { precision: 5, scale: 4 }).notNull().default('0'),
+    /** 'traffic_spike' | 'traffic_drop' | 'latency_spike' | 'error_rate_change' | 'custom' */
+    anomaly_type: text('anomaly_type').notNull().default('custom'),
+    description: text('description'),
+    metadata: jsonb('metadata').default('{}'),
+    detected_at: timestamp('detected_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Whether the detection was suppressed by a suppression rule */
+    suppressed: boolean('suppressed').notNull().default(false),
+    suppression_rule_id: integer('suppression_rule_id'),
+    acknowledged: boolean('acknowledged').notNull().default(false),
+    acknowledged_by: text('acknowledged_by'),
+    acknowledged_at: timestamp('acknowledged_at', { withTimezone: true }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    metric_detected_idx: index('anomaly_detections_metric_detected_idx').on(
+      table.metric_name,
+      table.detected_at,
+    ),
+    severity_idx: index('anomaly_detections_severity_idx').on(table.severity),
+    suppressed_idx: index('anomaly_detections_suppressed_idx').on(table.suppressed),
+    detected_at_idx: index('anomaly_detections_detected_at_idx').on(table.detected_at),
+  }),
+);
+
+/** Rules for suppressing alerts for known / expected patterns */
+export const alertSuppressionRules = pgTable(
+  'alert_suppression_rules',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description'),
+    /** Optional metric filter; null means match any metric */
+    metric_name: text('metric_name'),
+    service_name: text('service_name'),
+    /** Optional anomaly type filter */
+    anomaly_type: text('anomaly_type'),
+    /** Optional severity filter */
+    severity: text('severity'),
+    /** JSONB matcher for metadata fields, e.g. {"deploy": true} */
+    pattern: jsonb('pattern').default('{}'),
+    /** 'always' | 'time_window' | 'maintenance' */
+    suppression_type: text('suppression_type').notNull().default('always'),
+    starts_at: timestamp('starts_at', { withTimezone: true }),
+    ends_at: timestamp('ends_at', { withTimezone: true }),
+    /** Max number of suppressions allowed within the window (null = unlimited) */
+    max_suppressions: integer('max_suppressions'),
+    enabled: boolean('enabled').notNull().default(true),
+    created_by: text('created_by'),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    name_idx: uniqueIndex('alert_suppression_rules_name_idx').on(table.name),
+    enabled_idx: index('alert_suppression_rules_enabled_idx').on(table.enabled),
+    metric_idx: index('alert_suppression_rules_metric_idx').on(table.metricName),
+  }),
+);
+
+/** Insights extracted from log analysis */
+export const logInsights = pgTable(
+  'log_insights',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    /** 'error_pattern' | 'performance_bottleneck' | 'security_anomaly' | 'recommendation' */
+    insight_type: text('insight_type').notNull(),
+    /** 'low' | 'medium' | 'high' | 'critical' */
+    severity: text('severity').notNull().default('medium'),
+    title: text('title').notNull(),
+    summary: text('summary').notNull(),
+    /** Normalized signature used to group recurring log patterns */
+    pattern_signature: text('pattern_signature'),
+    /** Number of log entries matching the pattern */
+    occurrence_count: integer('occurrence_count').notNull().default(1),
+    service_name: text('service_name'),
+    /** Suggested root cause */
+    root_cause: text('root_cause'),
+    /** Actionable recommendation for remediation */
+    recommendation: text('recommendation'),
+    /** Confidence of the insight (0-1) */
+    confidence: numeric('confidence', { precision: 5, scale: 4 }).notNull().default('0'),
+    /** Sample log entries supporting the insight */
+    sample_logs: jsonb('sample_logs').default('[]'),
+    metadata: jsonb('metadata').default('{}'),
+    first_seen_at: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    last_seen_at: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    resolved: boolean('resolved').notNull().default(false),
+    resolved_at: timestamp('resolved_at', { withTimezone: true }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    insight_type_idx: index('log_insights_insight_type_idx').on(table.insightType),
+    severity_idx: index('log_insights_severity_idx').on(table.severity),
+    signature_idx: index('log_insights_pattern_signature_idx').on(table.patternSignature),
+    last_seen_idx: index('log_insights_last_seen_idx').on(table.lastSeenAt),
+  }),
+);
+
+/** Per-trace sampling decisions (head-based and tail-based) */
+export const traceSamplingDecisions = pgTable(
+  'trace_sampling_decisions',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    trace_id: text('trace_id').notNull(),
+    /** 'head' | 'tail' */
+    sampling_stage: text('sampling_stage').notNull().default('head'),
+    /** 'sampled' | 'dropped' */
+    decision: text('decision').notNull(),
+    /** 'error' | 'slow' | 'important' | 'random' | 'adaptive' */
+    reason: text('reason').notNull().default('random'),
+    /** Effective sampling rate applied (0-1) */
+    sample_rate: numeric('sample_rate', { precision: 5, scale: 4 }).notNull().default('1'),
+    service_name: text('service_name'),
+    operation_name: text('operation_name'),
+    duration_ms: numeric('duration_ms'),
+    has_error: boolean('has_error').notNull().default(false),
+    /** Priority score used by tail-based sampling */
+    priority: integer('priority').notNull().default(0),
+    decided_at: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    trace_id_idx: uniqueIndex('trace_sampling_decisions_trace_id_idx').on(table.traceId),
+    decision_idx: index('trace_sampling_decisions_decision_idx').on(table.decision),
+    reason_idx: index('trace_sampling_decisions_reason_idx').on(table.reason),
+    decided_at_idx: index('trace_sampling_decisions_decided_at_idx').on(table.decidedAt),
+  }),
+);
+
+/** Aggregated trace sampling statistics per service / time bucket */
+export const traceSamplingStats = pgTable(
+  'trace_sampling_stats',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    service_name: text('service_name').notNull().default('default'),
+    operation_name: text('operation_name').notNull().default('*'),
+    bucket_start: timestamp('bucket_start', { withTimezone: true }).notNull(),
+    bucket_end: timestamp('bucket_end', { withTimezone: true }).notNull(),
+    total_traces: integer('total_traces').notNull().default(0),
+    sampled_traces: integer('sampled_traces').notNull().default(0),
+    dropped_traces: integer('dropped_traces').notNull().default(0),
+    error_traces: integer('error_traces').notNull().default(0),
+    slow_traces: integer('slow_traces').notNull().default(0),
+    /** Fraction of important traces that were retained (0-1) */
+    important_retention_rate: numeric('important_retention_rate', { precision: 5, scale: 4 }),
+    /** Effective sampling rate for the bucket (0-1) */
+    effective_sample_rate: numeric('effective_sample_rate', { precision: 5, scale: 4 }).notNull().default('0'),
+    avg_latency_ms: numeric('avg_latency_ms'),
+    p95_latency_ms: numeric('p95_latency_ms'),
+    error_rate: numeric('error_rate', { precision: 5, scale: 4 }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    service_bucket_idx: uniqueIndex('trace_sampling_stats_service_bucket_idx').on(
+      table.serviceName,
+      table.operationName,
+      table.bucketStart,
+    ),
+    bucket_start_idx: index('trace_sampling_stats_bucket_start_idx').on(table.bucketStart),
+  }),
+);
+
+export type AnomalyBaseline = typeof anomalyBaselines.$inferSelect;
+export type NewAnomalyBaseline = typeof anomalyBaselines.$inferInsert;
+export type AnomalyDetection = typeof anomalyDetections.$inferSelect;
+export type NewAnomalyDetection = typeof anomalyDetections.$inferInsert;
+export type AlertSuppressionRule = typeof alertSuppressionRules.$inferSelect;
+export type NewAlertSuppressionRule = typeof alertSuppressionRules.$inferInsert;
+export type LogInsight = typeof logInsights.$inferSelect;
+export type NewLogInsight = typeof logInsights.$inferInsert;
+export type TraceSamplingDecision = typeof traceSamplingDecisions.$inferSelect;
+export type NewTraceSamplingDecision = typeof traceSamplingDecisions.$inferInsert;
+export type TraceSamplingStat = typeof traceSamplingStats.$inferSelect;
+export type NewTraceSamplingStat = typeof traceSamplingStats.$inferInsert;
 // Database performance benchmarking & storage optimization
 // ---------------------------------------------------------------------------
 
