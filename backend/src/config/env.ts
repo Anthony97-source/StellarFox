@@ -18,7 +18,10 @@ const envSchema = z.object({
   FACTORY_CONTRACT_ADDRESS: z.string().min(1, 'FACTORY_CONTRACT_ADDRESS is required'),
   PORT: z.coerce.number().int().positive().default(3000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  JWT_SECRET: z.string().min(1).default('change-me-in-production'),
+  // No hardcoded default: the JWT signing secret must be supplied via the
+  // environment or the secret manager. In production it is resolved from the
+  // secret manager (see SECRET_MANAGER_* below) rather than from code.
+  JWT_SECRET: z.string().min(1, 'JWT_SECRET is required'),
   // Per-token-type secrets (recommended for production). Each falls back to
   // JWT_SECRET when unset, so a single compromised secret only affects the
   // token type it was actually used for once these are configured distinctly.
@@ -26,6 +29,40 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().min(1).optional(),
   JWT_TEMP_SECRET: z.string().min(1).optional(),
   JWT_RESET_SECRET: z.string().min(1).optional(),
+
+  // ── Secret Management (Vault or compatible) ─────────────────────────────────
+  // When SECRET_MANAGER_ENABLED is true, secrets are fetched at runtime from the
+  // configured secret manager instead of being read directly from process.env.
+  SECRET_MANAGER_ENABLED: z.coerce.boolean().default(false),
+  SECRET_MANAGER_PROVIDER: z.enum(['vault', 'aws-secrets-manager', 'gcp-secret-manager']).default('vault'),
+  // HashiCorp Vault connection settings.
+  VAULT_ADDR: z.string().url().optional(),
+  VAULT_TOKEN: z.string().min(1).optional(),
+  VAULT_NAMESPACE: z.string().optional(),
+  VAULT_MOUNT_PATH: z.string().default('secret'),
+  VAULT_SECRET_PATH: z.string().default('backend'),
+  // Optional AppRole auth (preferred over a static token in production).
+  VAULT_ROLE_ID: z.string().min(1).optional(),
+  VAULT_SECRET_ID: z.string().min(1).optional(),
+  // TLS / connection tuning.
+  VAULT_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+  VAULT_CACHE_TTL_MS: z.coerce.number().int().positive().default(300_000),
+  // Secret rotation automation.
+  SECRET_ROTATION_ENABLED: z.coerce.boolean().default(false),
+  // Rotation cadence in days; defaults to quarterly (90 days).
+  SECRET_ROTATION_INTERVAL_DAYS: z.coerce.number().int().positive().default(90),
+  // How long before expiry rotation should be triggered (days).
+  SECRET_ROTATION_WARN_DAYS: z.coerce.number().int().positive().default(14),
+  // Number of previous secret versions retained for rollback.
+  SECRET_VERSION_RETENTION: z.coerce.number().int().positive().default(5),
+  // Audit trail sink for secret access/rotation events.
+  SECRET_AUDIT_ENABLED: z.coerce.boolean().default(true),
+  // Leakage detection (git / repository scanning).
+  SECRET_LEAK_DETECTION_ENABLED: z.coerce.boolean().default(true),
+  SECRET_LEAK_SCAN_PATHS: z.string().default('.'),
+  SECRET_LEAK_SCAN_EXCLUDE: z.string().default('node_modules,.git,dist,build,coverage'),
+  // Fail startup if a secret is detected in the working tree / history.
+  SECRET_LEAK_FAIL_ON_DETECT: z.coerce.boolean().default(false),
   STELLAR_NETWORK: z.string().default('testnet'),
   HORIZON_URL: z.string().url().optional(),
   ORACLE_PUBLIC_KEY: z.string().optional(),
@@ -127,6 +164,20 @@ export function validateEnv(): Env {
 
   validatedEnv = result.data;
   logger.info('Environment variables validated successfully');
+
+  // Guard against insecure production configuration: the JWT secret must not be
+  // a well-known placeholder and the secret manager should be enabled.
+  if (validatedEnv.NODE_ENV === 'production') {
+    const weakSecrets = ['change-me-in-production', 'changeme', 'secret', 'default'];
+    if (weakSecrets.includes(validatedEnv.JWT_SECRET.toLowerCase())) {
+      logger.error('JWT_SECRET is set to an insecure placeholder value; refusing to start in production');
+      process.exit(1);
+    }
+    if (!validatedEnv.SECRET_MANAGER_ENABLED) {
+      logger.warn('SECRET_MANAGER_ENABLED is false in production; secrets are read from process.env');
+    }
+  }
+
   return validatedEnv;
 }
 

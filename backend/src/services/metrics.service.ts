@@ -388,6 +388,82 @@ export const eventLoopLagMs = new Gauge({
 });
 
 // ════════════════════════════════════════════════════════════════════════════
+// ── Compliance & Security Metrics (GDPR, Vulnerability Mgmt, Secrets) ────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking GDPR data export (right to access / portability) requests by outcome. */
+export const gdprExportRequestsTotal = new Counter({
+  name: 'gdpr_export_requests_total',
+  help: 'Total number of GDPR data export requests',
+  labelNames: ['status'] as const,
+});
+
+/** Gauge tracking the GDPR data export success rate (0-1), target 99%+. */
+export const gdprExportSuccessRate = new Gauge({
+  name: 'gdpr_export_success_rate',
+  help: 'GDPR data export success rate (0-1)',
+});
+
+/** Counter tracking GDPR erasure requests by outcome. */
+export const gdprErasureRequestsTotal = new Counter({
+  name: 'gdpr_erasure_requests_total',
+  help: 'Total number of GDPR erasure requests',
+  labelNames: ['status'] as const,
+});
+
+/** Gauge tracking GDPR erasure requests that breached the 30-day SLA. */
+export const gdprErasureSlaBreaches = new Gauge({
+  name: 'gdpr_erasure_sla_breaches',
+  help: 'Number of GDPR erasure requests that exceeded the 30-day SLA',
+});
+
+/** Counter tracking GDPR rectification requests by outcome. */
+export const gdprRectificationRequestsTotal = new Counter({
+  name: 'gdpr_rectification_requests_total',
+  help: 'Total number of GDPR rectification requests',
+  labelNames: ['status'] as const,
+});
+
+/** Counter tracking GDPR personal data breach notifications sent. */
+export const gdprBreachNotificationsTotal = new Counter({
+  name: 'gdpr_breach_notifications_total',
+  help: 'Total number of GDPR personal data breach notifications sent',
+  labelNames: ['recipient'] as const,
+});
+
+/** Gauge tracking the number of currently unpatched vulnerabilities. */
+export const unpatchedVulnerabilitiesGauge = new Gauge({
+  name: 'unpatched_vulnerabilities',
+  help: 'Number of currently unpatched vulnerabilities',
+  labelNames: ['severity', 'source'] as const,
+});
+
+/** Counter tracking critical vulnerability remediation SLA breaches (48h). */
+export const criticalRemediationSlaBreachesTotal = new Counter({
+  name: 'critical_remediation_sla_breaches_total',
+  help: 'Total number of critical vulnerability remediation SLA breaches',
+  labelNames: ['source'] as const,
+});
+
+/** Gauge tracking secret rotation status per secret (1 = rotated within policy, 0 = overdue). */
+export const secretRotationStatusGauge = new Gauge({
+  name: 'secret_rotation_status',
+  help: 'Secret rotation status (1 = compliant, 0 = overdue)',
+  labelNames: ['secret_name', 'environment'] as const,
+});
+
+/** Counter tracking secret rotation events by outcome. */
+export const secretRotationEventsTotal = new Counter({
+  name: 'secret_rotation_events_total',
+  help: 'Total number of secret rotation events',
+  labelNames: ['secret_name', 'status'] as const,
+});
+
+/** Counter tracking detected secret leakage incidents. */
+export const secretLeakageDetectedTotal = new Counter({
+  name: 'secret_leakage_detected_total',
+  help: 'Total number of secret leakage incidents detected',
+  labelNames: ['source'] as const,
 // ── Canary Deployment Metrics ─────────────────────────────────────────────────
 // ════════════════════════════════════════════════════════════════════════════
 

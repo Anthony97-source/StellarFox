@@ -17,9 +17,56 @@ const router = Router();
 
 // Schemas
 const scanSchema = z.object({
-  type: z.enum(['sast', 'dast', 'dependency', 'container']),
+  type: z.enum(['sast', 'dast', 'dependency', 'container', 'iac']),
   target: z.string().optional(),
 });
+
+const remediationStatusSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'resolved', 'accepted_risk', 'false_positive']),
+  notes: z.string().max(2000).optional(),
+  assignee: z.string().max(255).optional(),
+});
+
+const penTestSchema = z.object({
+  title: z.string().min(1).max(255),
+  scope: z.string().min(1).max(2000),
+  tester: z.string().min(1).max(255),
+  performedAt: z.string().datetime().optional(),
+  summary: z.string().max(5000).optional(),
+  findings: z
+    .array(
+      z.object({
+        title: z.string().min(1).max(255),
+        severity: z.enum(['critical', 'high', 'medium', 'low', 'info']),
+        description: z.string().max(5000).optional(),
+        remediation: z.string().max(5000).optional(),
+      }),
+    )
+    .optional(),
+});
+
+const findingsQuerySchema = z.object({
+  status: z.enum(['open', 'in_progress', 'resolved', 'accepted_risk', 'false_positive']).optional(),
+  severity: z.enum(['critical', 'high', 'medium', 'low', 'info']).optional(),
+  scanId: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+const auditSecurityAction = (
+  req: Request,
+  action: string,
+  resourceId: string | undefined,
+  details?: Record<string, unknown>,
+) => {
+  logger.info('Security audit event', {
+    action,
+    resourceId,
+    userId: (req as any).userId,
+    ip: req.ip,
+    details,
+  });
+};
 
 const createPolicySchema = z.object({
   name: z.string().min(1),
@@ -76,9 +123,14 @@ router.post(
           if (!target) throw new AppError(400, 'Image ID required for container scan');
           scan = await scanService.runContainerScan(target);
           break;
+        case 'iac':
+          scan = await scanService.runIaCScan(target || process.cwd());
+          break;
         default:
           throw new AppError(400, 'Invalid scan type');
       }
+
+      auditSecurityAction(req, 'security.scan.trigger', scan.id, { type, target });
 
       res.status(202).json({
         scanId: scan.id,
@@ -115,6 +167,147 @@ router.get(
       res.json({
         scan,
         vulnerabilities,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * GET /security/findings
+ * List vulnerability findings with optional filters (admin only)
+ */
+router.get(
+  '/findings',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const filters = findingsQuerySchema.parse(req.query);
+
+      const findings = await scanService.listVulnerabilities({
+        status: filters.status,
+        severity: filters.severity,
+        scanId: filters.scanId,
+        limit: filters.limit ?? 100,
+        offset: filters.offset ?? 0,
+      });
+
+      res.json({ findings });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * PATCH /security/findings/:findingId
+ * Update remediation status of a vulnerability finding (admin only)
+ */
+router.patch(
+  '/findings/:findingId',
+  requireAuth,
+  requireAdmin,
+  validateBody(remediationStatusSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { findingId } = req.params;
+      const { status, notes, assignee } = req.body;
+
+      const finding = await scanService.updateVulnerabilityStatus(findingId, {
+        status,
+        notes,
+        assignee,
+        updatedBy: userId,
+      });
+
+      if (!finding) {
+        throw new AppError(404, 'Finding not found');
+      }
+
+      auditSecurityAction(req, 'security.finding.update', findingId, { status });
+
+      res.json({
+        id: finding.id,
+        status: finding.status,
+        message: 'Finding remediation status updated',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * GET /security/sla-breaches
+ * List findings that have breached remediation SLAs (admin only)
+ */
+router.get(
+  '/sla-breaches',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const breaches = await scanService.getSlaBreaches();
+
+      res.json({ breaches });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * GET /security/metrics
+ * Get unpatched vulnerability metrics (admin only)
+ */
+router.get(
+  '/metrics',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const metrics = await scanService.getVulnerabilityMetrics();
+
+      res.json({ metrics });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /security/pentests
+ * Record penetration test results (admin only)
+ */
+router.post(
+  '/pentests',
+  requireAuth,
+  requireAdmin,
+  validateBody(penTestSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { title, scope, tester, performedAt, summary, findings } = req.body;
+
+      const penTest = await scanService.recordPenTest({
+        title,
+        scope,
+        tester,
+        performedAt: performedAt ? new Date(performedAt) : new Date(),
+        summary,
+        findings,
+        createdBy: userId,
+      });
+
+      auditSecurityAction(req, 'security.pentest.record', penTest.id, { title });
+
+      res.status(201).json({
+        id: penTest.id,
+        title: penTest.title,
+        message: 'Penetration test results recorded',
       });
     } catch (error) {
       next(error);
