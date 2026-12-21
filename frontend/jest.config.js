@@ -7,6 +7,18 @@ const sharedModuleNameMapper = { '^@/(.*)$': '<rootDir>/src/$1' };
 
 module.exports = {
   projects: [
+    // Error tracking tests — no MSW setup, independent
+    {
+      displayName: 'errorTracking',
+      testEnvironment: 'jsdom',
+      roots: ['<rootDir>/src/__tests__/errorTracking'],
+      testMatch: ['**/*.test.[jt]s?(x)'],
+      moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
+      transform: sharedTransform,
+      moduleNameMapper: sharedModuleNameMapper,
+      testPathIgnorePatterns: ['/node_modules/'],
+      globals: { 'ts-jest': { isolatedModules: true } },
+    },
     // Utility tests — no MSW setup
     {
       displayName: 'utils',
@@ -54,12 +66,12 @@ module.exports = {
       testEnvironment: 'node',
       roots: ['<rootDir>/src/__tests__', '<rootDir>/src/hooks', '<rootDir>/src/services'],
       testMatch: ['**/__tests__/**/*.test.[jt]s?(x)', '**/*.test.[jt]s?(x)'],
-      testPathIgnorePatterns: ['/node_modules/', 'src/services/__tests__/api\\.test\\.ts', 'src/__tests__/offline/'],
       testPathIgnorePatterns: [
         '/node_modules/',
         'src/services/__tests__/api\\.test\\.ts',
         'src/hooks/__tests__/usePWA\\.test\\.ts',
         'src/services/__tests__/backgroundSync\\.test\\.ts',
+        'src/__tests__/errorTracking/',
       ],
       moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
       transform: sharedTransform,

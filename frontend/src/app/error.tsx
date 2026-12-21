@@ -1,29 +1,41 @@
 'use client';
 
-import { useEffect } from 'react';
+/**
+ * Next.js Global Error Boundary
+ * Catches errors in the entire application
+ */
+
+import { ErrorLogger } from '../lib/errorTracking/errorLogger';
+import { ErrorFallbackUI } from '../components/errors/ErrorFallbackUI';
 
 interface ErrorPageProps {
   error: Error & { digest?: string };
   reset: () => void;
 }
 
-export default function ErrorPage({ error, reset }: ErrorPageProps): JSX.Element {
-  useEffect(() => {
-    // Log to error reporting service in production
-    console.error(error);
-  }, [error]);
+export default function GlobalErrorPage({ error, reset }: ErrorPageProps): JSX.Element {
+  // Initialize error logger
+  ErrorLogger.initialize();
+
+  // Log the error
+  const errorMetadata = ErrorLogger.logError(error, 'global', {
+    digest: error.digest,
+  });
 
   return (
-    <main className="min-h-[60vh] flex flex-col items-center justify-center px-4 text-center">
-      <p className="text-5xl mb-4">⚠️</p>
-      <h1 className="text-2xl font-bold text-white mb-2">Something went wrong</h1>
-      <p className="text-gray-400 mb-8">An unexpected error occurred. Please try again.</p>
-      <button
-        onClick={reset}
-        className="bg-amber-500 hover:bg-amber-400 text-black font-semibold px-6 py-2.5 rounded-xl transition-colors"
-      >
-        Try again
-      </button>
-    </main>
+    <html>
+      <body>
+        <ErrorFallbackUI
+          error={error}
+          level="global"
+          onReset={reset}
+          onReload={() => {
+            if (typeof window !== 'undefined') {
+              window.location.href = '/';
+            }
+          }}
+        />
+      </body>
+    </html>
   );
 }
