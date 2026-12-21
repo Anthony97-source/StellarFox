@@ -122,3 +122,4 @@ Desktop.ini
 .cache/
 tmp/
 .tmp/
+backend/bench-results/*.json

@@ -1,0 +1,463 @@
+name: Security Scanning
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main]
+  schedule:
+    # Daily full scan at 02:00 UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: security-scanning-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SEVERITY_FAIL_THRESHOLD: CRITICAL
+  VULN_DB_ENDPOINT: ${{ vars.VULN_DB_ENDPOINT }}
+  SCAN_RESULTS_DIR: security-results
+
+jobs:
+  secret-scanning:
+    name: Secret Leakage Detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks (git history secret scan)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: true
+          GITLEAKS_ENABLE_SUMMARY: true
+          GITLEAKS_CONFIG: .gitleaks.toml
+        continue-on-error: false
+
+      - name: Run TruffleHog (verified secrets scan)
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          head: HEAD
+          extra_args: --only-verified --fail
+        continue-on-error: false
+
+  sast:
+    name: Static Application Security Testing (SAST)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-extended,security-and-quality
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:javascript-typescript
+
+      - name: Run Semgrep
+        uses: semgrep/semgrep-action@v1
+        with:
+          config: >-
+            p/security-audit
+            p/secrets
+            p/owasp-top-ten
+          generateSarif: true
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        continue-on-error: true
+
+      - name: Upload Semgrep SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+        continue-on-error: true
+
+      - name: Fail on critical SAST findings
+        run: |
+          if [ -f semgrep.sarif ]; then
+            CRITICAL=$(jq '[.runs[].results[] | select(.level == "error")] | length' semgrep.sarif 2>/dev/null || echo 0)
+            echo "Critical SAST findings: $CRITICAL"
+            if [ "$CRITICAL" -gt 0 ]; then
+              echo "::error::Critical SAST findings detected ($CRITICAL). Build failed."
+              exit 1
+            fi
+          fi
+
+  sca:
+    name: Software Composition Analysis (SCA)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts || npm install --ignore-scripts
+
+      - name: Run npm audit
+        run: |
+          mkdir -p "$SCAN_RESULTS_DIR"
+          npm audit --json > "$SCAN_RESULTS_DIR/npm-audit.json" || true
+          CRITICAL=$(jq '.metadata.vulnerabilities.critical // 0' "$SCAN_RESULTS_DIR/npm-audit.json" 2>/dev/null || echo 0)
+          HIGH=$(jq '.metadata.vulnerabilities.high // 0' "$SCAN_RESULTS_DIR/npm-audit.json" 2>/dev/null || echo 0)
+          echo "Critical: $CRITICAL, High: $HIGH"
+          if [ "$CRITICAL" -gt 0 ]; then
+            echo "::error::Critical dependency vulnerabilities detected ($CRITICAL). Build failed."
+            exit 1
+          fi
+
+      - name: Run Trivy filesystem scan (SCA)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs.sarif
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+          ignore-unfixed: false
+
+      - name: Upload Trivy SCA SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-sca
+        continue-on-error: true
+
+      - name: Fail on critical SCA findings
+        run: |
+          if [ -f trivy-fs.sarif ]; then
+            CRITICAL=$(jq '[.runs[].results[] | select(.level == "error")] | length' trivy-fs.sarif 2>/dev/null || echo 0)
+            echo "Critical SCA findings: $CRITICAL"
+            if [ "$CRITICAL" -gt 0 ]; then
+              echo "::error::Critical SCA findings detected ($CRITICAL). Build failed."
+              exit 1
+            fi
+          fi
+
+  iac-scanning:
+    name: Infrastructure as Code (IaC) Scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Trivy config scan (IaC)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: sarif
+          output: trivy-iac.sarif
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+
+      - name: Upload Trivy IaC SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-iac.sarif
+          category: trivy-iac
+        continue-on-error: true
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          framework: all
+          output_format: sarif
+          output_file_path: checkov.sarif
+          soft_fail: true
+        continue-on-error: true
+
+      - name: Upload Checkov SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+        continue-on-error: true
+
+      - name: Fail on critical IaC findings
+        run: |
+          for f in trivy-iac.sarif checkov.sarif; do
+            if [ -f "$f" ]; then
+              CRITICAL=$(jq '[.runs[].results[] | select(.level == "error")] | length' "$f" 2>/dev/null || echo 0)
+              echo "Critical IaC findings in $f: $CRITICAL"
+              if [ "$CRITICAL" -gt 0 ]; then
+                echo "::error::Critical IaC findings detected in $f ($CRITICAL). Build failed."
+                exit 1
+              fi
+            fi
+          done
+
+  container-scanning:
+    name: Container Image Scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: app:security-scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: app:security-scan
+          format: sarif
+          output: trivy-image.sarif
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+          ignore-unfixed: false
+
+      - name: Upload Trivy image SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-container
+        continue-on-error: true
+
+      - name: Fail on critical container findings
+        run: |
+          if [ -f trivy-image.sarif ]; then
+            CRITICAL=$(jq '[.runs[].results[] | select(.level == "error")] | length' trivy-image.sarif 2>/dev/null || echo 0)
+            echo "Critical container findings: $CRITICAL"
+            if [ "$CRITICAL" -gt 0 ]; then
+              echo "::error::Critical container vulnerabilities detected ($CRITICAL). Build failed."
+              exit 1
+            fi
+          fi
+
+  dast:
+    name: Dynamic Application Security Testing (DAST)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts || npm install --ignore-scripts
+
+      - name: Start application
+        run: |
+          npm run start &
+          echo "APP_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/health > /dev/null 2>&1; then
+              echo "Application is up"
+              break
+            fi
+            sleep 2
+          done
+
+      - name: Run OWASP ZAP baseline scan
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: 'http://localhost:3000'
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a -j -T 10'
+          fail_action: true
+          allow_issue_writing: false
+        continue-on-error: true
+
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-dast-report
+          path: |
+            report_html.html
+            report_json.json
+          retention-days: 30
+        continue-on-error: true
+
+      - name: Fail on critical DAST findings
+        run: |
+          if [ -f report_json.json ]; then
+            CRITICAL=$(jq '[.site[].alerts[] | select(.riskcode == "3")] | length' report_json.json 2>/dev/null || echo 0)
+            echo "Critical DAST findings: $CRITICAL"
+            if [ "$CRITICAL" -gt 0 ]; then
+              echo "::error::Critical DAST findings detected ($CRITICAL). Build failed."
+              exit 1
+            fi
+          fi
+
+      - name: Stop application
+        if: always()
+        run: |
+          if [ -n "$APP_PID" ]; then
+            kill "$APP_PID" 2>/dev/null || true
+          fi
+
+  ingest-vulnerabilities:
+    name: Ingest Results into Vulnerability Database
+    runs-on: ubuntu-latest
+    needs: [secret-scanning, sast, sca, iac-scanning, container-scanning, dast]
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download scan artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+        continue-on-error: true
+
+      - name: Aggregate SARIF results
+        run: |
+          mkdir -p "$SCAN_RESULTS_DIR"
+          find . -name '*.sarif' -not -path './node_modules/*' -exec cp {} "$SCAN_RESULTS_DIR/" \; 2>/dev/null || true
+          ls -la "$SCAN_RESULTS_DIR"
+
+      - name: Ingest into vulnerability database
+        if: env.VULN_DB_ENDPOINT != ''
+        env:
+          VULN_DB_TOKEN: ${{ secrets.VULN_DB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, urllib.request
+
+          endpoint = os.environ["VULN_DB_ENDPOINT"].rstrip("/")
+          token = os.environ.get("VULN_DB_TOKEN", "")
+          payload = {
+              "repository": os.environ.get("GITHUB_REPOSITORY", ""),
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "ref": os.environ.get("GITHUB_REF", ""),
+              "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "findings": [],
+          }
+
+          for path in glob.glob("security-results/*.sarif"):
+              try:
+                  with open(path) as fh:
+                      sarif = json.load(fh)
+              except Exception:
+                  continue
+              for run in sarif.get("runs", []):
+                  for result in run.get("results", []):
+                      payload["findings"].append({
+                          "source": os.path.basename(path),
+                          "rule_id": result.get("ruleId"),
+                          "level": result.get("level", "warning"),
+                          "message": (result.get("message") or {}).get("text", ""),
+                          "location": result.get("locations", [{}])[0].get("physicalLocation", {}),
+                      })
+
+          req = urllib.request.Request(
+              f"{endpoint}/api/v1/findings",
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {token}",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  print(f"Vulnerability DB ingestion status: {resp.status}")
+          except Exception as exc:
+              print(f"::warning::Failed to ingest into vulnerability database: {exc}")
+          PY
+
+      - name: Upload aggregated results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-scan-results
+          path: security-results/
+          retention-days: 90
+        continue-on-error: true
+
+  security-gate:
+    name: Security Gate
+    runs-on: ubuntu-latest
+    needs: [secret-scanning, sast, sca, iac-scanning, container-scanning]
+    if: always()
+    steps:
+      - name: Evaluate security gate
+        run: |
+          FAILED=0
+          for job in secret-scanning sast sca iac-scanning container-scanning; do
+            result="${{ needs[format('{0}', 'secret-scanning')].result }}"
+          done
+          if [ "${{ needs.secret-scanning.result }}" != "success" ]; then
+            echo "::error::Secret scanning failed"
+            FAILED=1
+          fi
+          if [ "${{ needs.sast.result }}" != "success" ]; then
+            echo "::error::SAST failed"
+            FAILED=1
+          fi
+          if [ "${{ needs.sca.result }}" != "success" ]; then
+            echo "::error::SCA failed"
+            FAILED=1
+          fi
+          if [ "${{ needs.iac-scanning.result }}" != "success" ]; then
+            echo "::error::IaC scanning failed"
+            FAILED=1
+          fi
+          if [ "${{ needs.container-scanning.result }}" != "success" ]; then
+            echo "::error::Container scanning failed"
+            FAILED=1
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::error::Security gate failed. Critical vulnerabilities must be remediated within 48 hours."
+            exit 1
+          fi
+          echo "Security gate passed."
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

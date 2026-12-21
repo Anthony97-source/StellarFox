@@ -10,6 +10,9 @@ import {
   systemDiagnosticsQuery,
   componentStatusParam,
 } from '../schemas/endpointGroups.schemas';
+import { getPoolDiagnostics } from '../services/db/diagnostics.service';
+import { getLatestBenchmarkReport } from '../services/db/benchmark.service';
+import { getStorageReport } from '../services/db/storageOptimizer.service';
 
 const router = Router();
 
@@ -189,6 +192,128 @@ async function getCostCompliance(): Promise<CostCompliance> {
     issues,
   };
 }
+interface CanaryMetrics {
+  trafficWeight: number;
+  errorRate: number;
+  latencyMs: number;
+  errorBudgetRemaining: number;
+}
+
+const CANARY_WEIGHT_KEY = 'deploy:canary:traffic_weight';
+const CANARY_ERRORS_KEY = 'deploy:canary:errors';
+const CANARY_REQUESTS_KEY = 'deploy:canary:requests';
+const CANARY_LATENCY_KEY = 'deploy:canary:latency_ms';
+const CANARY_ERROR_BUDGET_KEY = 'deploy:canary:error_budget_remaining';
+
+function parseNumeric(value: unknown, fallback: number): number {
+  if (value === null || value === undefined) return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+async function readCanaryMetrics(): Promise<CanaryMetrics> {
+  const [weight, errors, requests, latency, budget] = await Promise.all([
+    redis.get(CANARY_WEIGHT_KEY),
+    redis.get(CANARY_ERRORS_KEY),
+    redis.get(CANARY_REQUESTS_KEY),
+    redis.get(CANARY_LATENCY_KEY),
+    redis.get(CANARY_ERROR_BUDGET_KEY),
+  ]);
+
+  const totalRequests = parseNumeric(requests, 0);
+  const totalErrors = parseNumeric(errors, 0);
+  const errorRate = totalRequests > 0 ? totalErrors / totalRequests : 0;
+
+  return {
+    trafficWeight: parseNumeric(weight, 0),
+    errorRate,
+    latencyMs: parseNumeric(latency, 0),
+    errorBudgetRemaining: parseNumeric(budget, 1),
+  };
+}
+
+/**
+ * @swagger
+ * /api/v1/health/ready:
+ *   get:
+ *     summary: Deployment readiness probe
+ *     description: >
+ *       Returns 200 only when the database and redis are reachable. Used by
+ *       the load balancer and blue-green/canary controllers to gate traffic
+ *       switching before promoting an instance.
+ *     tags: [SystemHealth]
+ *     responses:
+ *       200:
+ *         description: Instance is ready to receive traffic
+ *       503:
+ *         description: One or more dependencies are unreachable
+ */
+router.get('/ready', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const checks: Record<string, { status: 'healthy' | 'unhealthy'; latencyMs: number }> = {};
+
+    const dbStart = Date.now();
+    try {
+      await pool.query('SELECT 1');
+      checks.database = { status: 'healthy', latencyMs: Date.now() - dbStart };
+    } catch {
+      checks.database = { status: 'unhealthy', latencyMs: Date.now() - dbStart };
+    }
+
+    const redisStart = Date.now();
+    try {
+      await redis.ping();
+      checks.redis = { status: 'healthy', latencyMs: Date.now() - redisStart };
+    } catch {
+      checks.redis = { status: 'unhealthy', latencyMs: Date.now() - redisStart };
+    }
+
+    const ready = Object.values(checks).every((c) => c.status === 'healthy');
+
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ready' : 'not_ready',
+      environment: process.env.NODE_ENV ?? 'development',
+      version: process.env.APP_VERSION ?? process.env.npm_package_version ?? 'unknown',
+      instanceId: process.env.INSTANCE_ID ?? process.env.HOSTNAME ?? 'unknown',
+      checks,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @swagger
+ * /api/v1/health/canary:
+ *   get:
+ *     summary: Canary deployment status
+ *     description: >
+ *       Exposes the current canary traffic weight, error rate, latency and
+ *       remaining error budget so the canary controller and load balancer
+ *       health checks can gate traffic shifting and trigger rollback.
+ *     tags: [SystemHealth]
+ *     responses:
+ *       200:
+ *         description: Current canary metrics
+ *       503:
+ *         description: Canary metrics unavailable
+ */
+router.get('/canary', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const metrics = await readCanaryMetrics();
+
+    res.json({
+      status: 'ok',
+      environment: process.env.NODE_ENV ?? 'development',
+      version: process.env.APP_VERSION ?? process.env.npm_package_version ?? 'unknown',
+      ...metrics,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 /**
  * @swagger
@@ -237,6 +362,7 @@ router.get(
         const start = Date.now();
         try {
           await pool.query('SELECT 1');
+          const poolDiagnostics = detailed ? getPoolDiagnostics() : undefined;
           results.push({
             name: 'database',
             status: 'healthy',
@@ -248,6 +374,10 @@ router.get(
                     totalCount: pool.totalCount,
                     idleCount: pool.idleCount,
                     waitingCount: pool.waitingCount,
+                    leakCount: poolDiagnostics?.leaks.length ?? 0,
+                    idleStats: poolDiagnostics?.idleStats,
+                    queueDepth: poolDiagnostics?.queue.depth ?? pool.waitingCount,
+                    exhaustionPrediction: poolDiagnostics?.exhaustion,
                   },
                 }
               : {}),
@@ -404,10 +534,15 @@ router.get(
       if (component === 'database') {
         try {
           await pool.query('SELECT 1');
+          const poolDiagnostics = getPoolDiagnostics();
           details = {
             totalCount: pool.totalCount,
             idleCount: pool.idleCount,
             waitingCount: pool.waitingCount,
+            leakCount: poolDiagnostics.leaks.length,
+            idleStats: poolDiagnostics.idleStats,
+            queueDepth: poolDiagnostics.queue.depth,
+            exhaustionPrediction: poolDiagnostics.exhaustion,
           };
         } catch {
           status = 'unhealthy';
@@ -504,11 +639,16 @@ router.get(
       }
 
       if (q.includeConnections) {
+        const poolDiagnostics = getPoolDiagnostics();
         diagnostics.connections = {
           database: {
             totalCount: pool.totalCount,
             idleCount: pool.idleCount,
             waitingCount: pool.waitingCount,
+            leakCount: poolDiagnostics.leaks.length,
+            idleStats: poolDiagnostics.idleStats,
+            queueDepth: poolDiagnostics.queue.depth,
+            exhaustionPrediction: poolDiagnostics.exhaustion,
           },
         };
       }
@@ -529,6 +669,9 @@ router.get(
  * /api/v1/health/dr/readiness:
  *   get:
  *     summary: Disaster recovery readiness (RTO/RPO, failover, sync verification)
+ * /api/v1/health/database/benchmarks:
+ *   get:
+ *     summary: Latest database benchmark results and detected regressions (admin only)
  *     tags: [SystemHealth]
  *     security:
  *       - bearerAuth: []
@@ -564,11 +707,13 @@ router.get(
  *     responses:
  *       200:
  *         description: Security posture report
+ *         description: Latest benchmark report
  *       403:
  *         description: Admin access required
  */
 router.get(
   '/security/posture',
+  '/database/benchmarks',
   requireAuth,
   requireAdminJwt,
   async (_req: Request, res: Response, next: NextFunction) => {
@@ -576,6 +721,9 @@ router.get(
       const posture = await getSecurityPosture();
       res.json({
         ...posture,
+      const report = await getLatestBenchmarkReport();
+      res.json({
+        ...report,
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
@@ -589,17 +737,22 @@ router.get(
  * /api/v1/health/cost/compliance:
  *   get:
  *     summary: Cost optimization and SLO compliance (admin only)
+ * /api/v1/health/database/storage:
+ *   get:
+ *     summary: Database storage bloat report and optimization recommendations (admin only)
  *     tags: [SystemHealth]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
  *         description: Cost compliance report
+ *         description: Storage optimization report
  *       403:
  *         description: Admin access required
  */
 router.get(
   '/cost/compliance',
+  '/database/storage',
   requireAuth,
   requireAdminJwt,
   async (_req: Request, res: Response, next: NextFunction) => {
@@ -608,6 +761,12 @@ router.get(
       res.json({
         ...cost,
         target: COST_TARGET,
+      const report = await getStorageReport();
+      res.json({
+        bloat: report.bloat,
+        deadTupleRatios: report.deadTupleRatios,
+        compressionRecommendations: report.compressionRecommendations,
+        storageTrend: report.storageTrend,
         timestamp: new Date().toISOString(),
       });
     } catch (err) {

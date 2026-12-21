@@ -62,6 +62,15 @@ import { installQueryMonitor } from "./middleware/query-monitoring";
 import { getCircuitBreakerStatus } from "./utils/circuitBreaker";
 import { initConnectionPoolMonitor, getConnectionPoolMonitor } from "./services/connectionPoolMonitor.service";
 import connectionPoolRouter from "./routes/connection-pool.routes";
+import complianceRouter from "./routes/compliance.routes";
+import paymentsRouter from "./routes/payments.routes";
+import securityRouter from "./routes/security.routes";
+import secretsRouter from "./routes/secrets.routes";
+import { startComplianceCron } from "./cron/compliance.cron";
+import { startSecretRotationCron } from "./cron/secretRotation.cron";
+import deploymentRouter from "./routes/deployment.routes";
+import { getDeploymentEnvironment, getDeploymentVersion } from "./config/deployment";
+import { getCanaryMetricSnapshot } from "./services/canaryMetrics.service";
 
 // Initialise Sentry before any other code (captures unhandled rejections/exceptions)
 initSentry(env.SENTRY_DSN, env.NODE_ENV);
@@ -131,6 +140,16 @@ app.get("/metrics", async (_req, res) => {
   res.end(await register.metrics());
 });
 
+// Canary metric snapshot — consumed by the canary controller to evaluate
+// error thresholds / error budget before promoting traffic to the next stage.
+app.get("/metrics/canary", (_req, res) => {
+  res.json({
+    environment: getDeploymentEnvironment(),
+    version: getDeploymentVersion(),
+    snapshot: getCanaryMetricSnapshot(),
+  });
+});
+
 // Routes
 app.get("/health", async (_req, res) => {
   try {
@@ -150,6 +169,8 @@ app.get("/health", async (_req, res) => {
       db: "connected",
       redis: "connected",
       version,
+      environment: getDeploymentEnvironment(),
+      deploymentVersion: getDeploymentVersion(),
       dbPool: {
         totalCount: pool.totalCount,
         idleCount: pool.idleCount,
@@ -207,6 +228,10 @@ app.use("/api/disputes", disputesRouter);
 app.use("/api/v1/user-activity", userActivityRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/admin/queues", queueRouter);
+app.use("/api/compliance", complianceRouter);
+app.use("/api/payments", paymentsRouter);
+app.use("/api/security", securityRouter);
+app.use("/api/admin/secrets", secretsRouter);
 
 // Versioned API routes. The unversioned routes above remain available for
 // existing clients and retain their current response contracts.
@@ -224,11 +249,15 @@ apiV1Router.get("/stats", getPlatformStats);
 apiV1Router.get("/portfolio/:address", getPortfolio);
 apiV1Router.use("/users", usersRouter);
 apiV1Router.use("/admin", adminRouter);
+apiV1Router.use("/compliance", complianceRouter);
+apiV1Router.use("/payments", paymentsRouter);
+apiV1Router.use("/security", securityRouter);
 app.use("/api/v1", apiV1Router);
 
 app.use("/api/batch", batchRouter);
 app.use("/api/v1/health", systemHealthRouter);
 app.use("/api/pool", connectionPoolRouter);
+app.use("/api/deployment", deploymentRouter);
 app.post("/trading/bet", (_req, res) => res.json({ ok: true }));
 app.post("/wallet/withdraw", (_req, res) => res.json({ ok: true }));
 
@@ -280,6 +309,8 @@ const server = app.listen(PORT, () => {
   // never throws — a Redis blip must not prevent the API from serving traffic.
   void initJobQueues();
   startWebhookRetryCron();
+  startComplianceCron();
+  startSecretRotationCron();
 });
 
 // Startup health check — catch misconfigured env vars or failed connections early
@@ -299,7 +330,14 @@ const server = app.listen(PORT, () => {
     logger.error({ err }, "Startup health check FAILED — redis unreachable");
     results.push("redis: FAILED");
   }
-  logger.info(`Startup health check — ${results.join(", ")}`);
+  logger.info(
+    {
+      environment: getDeploymentEnvironment(),
+      deploymentVersion: getDeploymentVersion(),
+      version,
+    },
+    `Startup health check — ${results.join(", ")}`,
+  );
 })();
 
 initActivityFeed(server);
