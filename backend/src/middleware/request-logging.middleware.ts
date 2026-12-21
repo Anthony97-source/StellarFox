@@ -25,14 +25,28 @@ export function requestLogging(req: Request, res: Response, next: NextFunction):
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const method = req.method;
   const path = req.path;
-  const requestId = (req as Request & { requestId?: string }).requestId;
+  const requestId =
+    (req as Request & { requestId?: string }).requestId ??
+    (req.headers['x-request-id'] as string | undefined) ??
+    randomUUID();
 
   // Read or generate correlation ID
   const correlationId =
     (req.headers['x-correlation-id'] as string | undefined) ?? randomUUID();
 
+  // Trace context (W3C traceparent) for correlating logs with traces
+  const traceparentHeader = req.headers['traceparent'] as string | undefined;
+  const traceId = traceparentHeader?.split('-')[1];
+  const spanId = traceparentHeader?.split('-')[2];
+
   // Attach to request for downstream handlers
   (req as any).correlationId = correlationId;
+  (req as any).requestId = requestId;
+  (req as any).traceContext = {
+    ...(traceId && { traceId }),
+    ...(spanId && { spanId }),
+    ...(traceparentHeader && { traceparent: traceparentHeader }),
+  };
 
   // Set response header immediately so it's present on all responses
   res.setHeader('X-Correlation-ID', correlationId);
@@ -55,12 +69,14 @@ export function requestLogging(req: Request, res: Response, next: NextFunction):
 
     const logData: Record<string, unknown> = {
       correlationId,
+      requestId,
+      ...(traceId && { traceId }),
+      ...(spanId && { spanId }),
       method,
       path,
       statusCode,
       responseTime: `${responseTime}ms`,
       ip,
-      ...(requestId && { requestId }),
       ...(isSensitive && { body }),
       ...(sanitizedQuery && { query: sanitizedQuery }),
       body,

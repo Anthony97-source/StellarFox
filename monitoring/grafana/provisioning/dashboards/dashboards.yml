@@ -6,6 +6,17 @@
 # `docker-compose.monitoring.yml`. Dashboards are loaded from the
 # directory mounted at the `options.path` below.
 #
+# Observability dashboards provisioned (issue #556):
+#   - operations   — system health overview
+#   - performance  — latency / throughput
+#   - business     — business metrics
+#   - security     — security events & auth
+#   - slo          — SLO / SLA compliance
+#   - cost         — infrastructure cost
+#
+# All dashboards use a 5-second auto-refresh interval for parity
+# with the in-app observability dashboards (real-time updates <5s).
+#
 # Grafana UI: http://localhost:3003 (user: admin / admin)
 # ============================================================
 
@@ -22,4 +33,83 @@ providers:
     updateIntervalSeconds: 30
     options:
       path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false
+
+  # ----------------------------------------------------------
+  # Observability dashboards (issue #556)
+  # Each provider points at its own dashboard JSON file so the
+  # six dashboards are provisioned explicitly and can be updated
+  # independently. Refresh interval is 5s to match the in-app
+  # dashboards (real-time updates <5 seconds).
+  # ----------------------------------------------------------
+  - name: bankerchanger-operations
+    orgId: 1
+    folder: BANKERCHANGER
+    folderUid: bankerchanger
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards/operations.json
+      foldersFromFilesStructure: false
+
+  - name: bankerchanger-performance
+    orgId: 1
+    folder: BANKERCHANGER
+    folderUid: bankerchanger
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards/performance.json
+      foldersFromFilesStructure: false
+
+  - name: bankerchanger-business
+    orgId: 1
+    folder: BANKERCHANGER
+    folderUid: bankerchanger
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards/business.json
+      foldersFromFilesStructure: false
+
+  - name: bankerchanger-security
+    orgId: 1
+    folder: BANKERCHANGER
+    folderUid: bankerchanger
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards/security.json
+      foldersFromFilesStructure: false
+
+  - name: bankerchanger-slo
+    orgId: 1
+    folder: BANKERCHANGER
+    folderUid: bankerchanger
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards/slo.json
+      foldersFromFilesStructure: false
+
+  - name: bankerchanger-cost
+    orgId: 1
+    folder: BANKERCHANGER
+    folderUid: bankerchanger
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards/cost.json
       foldersFromFilesStructure: false

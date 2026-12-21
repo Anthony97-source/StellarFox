@@ -9,6 +9,8 @@ import { logger } from '../utils/logger';
 import { getAlertService } from '../services/alert.service';
 import { getOnCallService } from '../services/oncall.service';
 import { getPagerDutyService } from '../services/pagerduty.service';
+import { getAnomalyDetectionService } from '../services/anomaly-detection.service';
+import { getAlertSuppressionService } from '../services/alert-suppression.service';
 import {
   AlertTriggerRequest,
   AlertSeverity,
@@ -58,16 +60,114 @@ const observabilityQuerySchema = z.object({
     ])
     .optional(),
 });
-======
 
-<<<<<<< SEARCH
+const createScheduleSchema = z.object({
+  name: z.string().min(1).max(255),
+  type: z.enum([ScheduleType.WEEKLY, ScheduleType.BIWEEKLY, ScheduleType.CUSTOM]),
+  timezone: z.string(),
+});
+
+const addLayerSchema = z.object({
+  name: z.string().min(1).max(255),
+  rotationTurnLength: z.number().int().positive(),
+  members: z.array(
+    z.object({
+      name: z.string(),
+      email: z.string().email(),
+      phone: z.string().optional(),
+      slackId: z.string().optional(),
+    }),
+  ),
+});
+
+const anomalyScoreSchema = z.object({
+  metric: z.string().min(1).max(255),
+  value: z.number(),
+  timestamp: z.string().datetime().optional(),
+  labels: z.record(z.string()).optional(),
+});
+
+const suppressionRuleSchema = z.object({
+  name: z.string().min(1).max(255),
+  description: z.string().max(1000).optional(),
+  metricSignatures: z.array(z.string().min(1)).optional(),
+  pattern: z.string().max(500).optional(),
+  startsAt: z.string().datetime().optional(),
+  endsAt: z.string().datetime().optional(),
+  maintenance: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+
+const backtestSchema = z.object({
+  metric: z.string().min(1).max(255).optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  samples: z
+    .array(
+      z.object({
+        metric: z.string().min(1),
+        value: z.number(),
+        timestamp: z.string().datetime(),
+        anomalous: z.boolean(),
+      }),
+    )
+    .optional(),
+});
+
+// Admin protection middleware for anomaly/suppression management endpoints
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const role = (req as any).user?.role ?? req.header('x-user-role');
+  if (role !== 'admin') {
+    return res.status(403).json({
+      success: false,
+      error: 'Admin privileges required',
+    });
+  }
+  next();
+}
+
+// Error handler middleware
+function asyncHandler(fn: Function) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+// ============================================================================
+// ALERT ENDPOINTS
+// ============================================================================
+
 /**
- * Get alert by ID
- * GET /api/alerts/:id
+ * Trigger a new alert
+ * POST /api/alerts/trigger
  */
-router.get(
-  '/:id',
-=======
+router.post(
+  '/trigger',
+  asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const validatedData = alertTriggerSchema.parse(req.body);
+
+      const alertService = getAlertService();
+      const alert = await alertService.triggerAlert(validatedData as AlertTriggerRequest);
+
+      res.status(201).json({
+        success: true,
+        alert,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          success: false,
+          error: 'Validation failed',
+          details: error.errors,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }),
+);
+
 /**
  * List observability-driven alerts (synthetic / slo / cost)
  * GET /api/alerts/observability
@@ -226,74 +326,6 @@ router.get(
       alerts,
       count: alerts.length,
     });
-  }),
-);
-
-/**
- * Get alert by ID
- * GET /api/alerts/:id
- */
-router.get(
-  '/:id',
-
-const createScheduleSchema = z.object({
-  name: z.string().min(1).max(255),
-  type: z.enum([ScheduleType.WEEKLY, ScheduleType.BIWEEKLY, ScheduleType.CUSTOM]),
-  timezone: z.string(),
-});
-
-const addLayerSchema = z.object({
-  name: z.string().min(1).max(255),
-  rotationTurnLength: z.number().int().positive(),
-  members: z.array(
-    z.object({
-      name: z.string(),
-      email: z.string().email(),
-      phone: z.string().optional(),
-      slackId: z.string().optional(),
-    }),
-  ),
-});
-
-// Error handler middleware
-function asyncHandler(fn: Function) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    Promise.resolve(fn(req, res, next)).catch(next);
-  };
-}
-
-// ============================================================================
-// ALERT ENDPOINTS
-// ============================================================================
-
-/**
- * Trigger a new alert
- * POST /api/alerts/trigger
- */
-router.post(
-  '/trigger',
-  asyncHandler(async (req: Request, res: Response) => {
-    try {
-      const validatedData = alertTriggerSchema.parse(req.body);
-
-      const alertService = getAlertService();
-      const alert = await alertService.triggerAlert(validatedData as AlertTriggerRequest);
-
-      res.status(201).json({
-        success: true,
-        alert,
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        res.status(400).json({
-          success: false,
-          error: 'Validation failed',
-          details: error.errors,
-        });
-      } else {
-        throw error;
-      }
-    }
   }),
 );
 
@@ -714,6 +746,224 @@ router.get(
         error: 'Failed to get incident',
       });
     }
+  }),
+);
+
+// ============================================================================
+// ANOMALY DETECTION ENDPOINTS (admin)
+// ============================================================================
+
+/**
+ * List detected anomalies
+ * GET /api/anomalies
+ */
+router.get(
+  '/anomalies',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    const { metric, since, limit = '50' } = req.query;
+
+    const anomalyService = getAnomalyDetectionService();
+    const anomalies = await anomalyService.listAnomalies({
+      metric: metric as string | undefined,
+      since: since ? new Date(since as string) : undefined,
+      limit: parseInt(limit as string, 10),
+    });
+
+    res.json({
+      success: true,
+      anomalies,
+      count: anomalies.length,
+    });
+  }),
+);
+
+/**
+ * Score a metric sample for anomaly
+ * POST /api/anomalies/score
+ */
+router.post(
+  '/anomalies/score',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const validatedData = anomalyScoreSchema.parse(req.body);
+
+      const anomalyService = getAnomalyDetectionService();
+      const result = await anomalyService.scoreSample({
+        metric: validatedData.metric,
+        value: validatedData.value,
+        timestamp: validatedData.timestamp ? new Date(validatedData.timestamp) : new Date(),
+        labels: validatedData.labels,
+      });
+
+      res.json({
+        success: true,
+        result,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          success: false,
+          error: 'Validation failed',
+          details: error.errors,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }),
+);
+
+/**
+ * Get current baselines per metric
+ * GET /api/anomalies/baselines
+ */
+router.get(
+  '/anomalies/baselines',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    const { metric } = req.query;
+
+    const anomalyService = getAnomalyDetectionService();
+    const baselines = await anomalyService.getBaselines(metric as string | undefined);
+
+    res.json({
+      success: true,
+      baselines,
+      count: baselines.length,
+    });
+  }),
+);
+
+/**
+ * Backtest detection accuracy against labeled history
+ * POST /api/anomalies/backtest
+ */
+router.post(
+  '/anomalies/backtest',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const validatedData = backtestSchema.parse(req.body ?? {});
+
+      const anomalyService = getAnomalyDetectionService();
+      const report = await anomalyService.backtest({
+        metric: validatedData.metric,
+        from: validatedData.from ? new Date(validatedData.from) : undefined,
+        to: validatedData.to ? new Date(validatedData.to) : undefined,
+        samples: validatedData.samples?.map((s) => ({
+          metric: s.metric,
+          value: s.value,
+          timestamp: new Date(s.timestamp),
+          anomalous: s.anomalous,
+        })),
+      });
+
+      res.json({
+        success: true,
+        report,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          success: false,
+          error: 'Validation failed',
+          details: error.errors,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }),
+);
+
+// ============================================================================
+// ALERT SUPPRESSION ENDPOINTS (admin)
+// ============================================================================
+
+/**
+ * Create suppression rule
+ * POST /api/suppressions
+ */
+router.post(
+  '/suppressions',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const validatedData = suppressionRuleSchema.parse(req.body);
+
+      const suppressionService = getAlertSuppressionService();
+      const rule = await suppressionService.createRule({
+        name: validatedData.name,
+        description: validatedData.description,
+        metricSignatures: validatedData.metricSignatures,
+        pattern: validatedData.pattern,
+        startsAt: validatedData.startsAt ? new Date(validatedData.startsAt) : undefined,
+        endsAt: validatedData.endsAt ? new Date(validatedData.endsAt) : undefined,
+        maintenance: validatedData.maintenance ?? false,
+        enabled: validatedData.enabled ?? true,
+      });
+
+      res.status(201).json({
+        success: true,
+        rule,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          success: false,
+          error: 'Validation failed',
+          details: error.errors,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }),
+);
+
+/**
+ * List suppression rules
+ * GET /api/suppressions
+ */
+router.get(
+  '/suppressions',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    const suppressionService = getAlertSuppressionService();
+    const rules = await suppressionService.listRules();
+
+    res.json({
+      success: true,
+      rules,
+      count: rules.length,
+    });
+  }),
+);
+
+/**
+ * Delete suppression rule
+ * DELETE /api/suppressions/:id
+ */
+router.delete(
+  '/suppressions/:id',
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    const suppressionService = getAlertSuppressionService();
+    const deleted = await suppressionService.deleteRule(req.params.id);
+
+    if (!deleted) {
+      return res.status(404).json({
+        success: false,
+        error: 'Suppression rule not found',
+      });
+    }
+
+    res.json({
+      success: true,
+      deleted: true,
+    });
   }),
 );
 

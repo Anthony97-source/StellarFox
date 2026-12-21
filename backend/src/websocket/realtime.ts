@@ -37,6 +37,34 @@ const RATE_LIMIT = 20;
 const WINDOW_MS = 1_000;
 
 // ---------------------------------------------------------------------------
+// Observability dashboard push settings
+// ---------------------------------------------------------------------------
+/** Minimum interval between dashboard pushes per dashboard (ms) — keeps updates < 5s. */
+const DASHBOARD_PUSH_MIN_INTERVAL_MS = 1_000;
+/** Maximum interval between dashboard pushes per dashboard (ms) — guarantees < 5s freshness. */
+const DASHBOARD_PUSH_MAX_INTERVAL_MS = 4_000;
+
+/** Supported observability dashboard identifiers. */
+export type DashboardId = 'operations' | 'performance' | 'business' | 'security' | 'slo' | 'cost';
+
+export const DASHBOARD_IDS: readonly DashboardId[] = [
+  'operations',
+  'performance',
+  'business',
+  'security',
+  'slo',
+  'cost',
+] as const;
+
+/** Payload pushed to dashboard subscribers. */
+export interface DashboardUpdateEvent {
+  type: 'dashboard_update';
+  dashboardId: DashboardId;
+  data: Record<string, unknown>;
+  timestamp: string;
+}
+
+// ---------------------------------------------------------------------------
 // Event types
 // ---------------------------------------------------------------------------
 export type ActivityEvent =
@@ -73,7 +101,9 @@ type SubscribeMsg =
   | { type: 'subscribe_market_update'; marketId: string }
   | { type: 'unsubscribe_market_update'; marketId: string }
   | { type: 'subscribe_leaderboard'; leaderboardId?: string }
-  | { type: 'unsubscribe_leaderboard'; leaderboardId?: string };
+  | { type: 'unsubscribe_leaderboard'; leaderboardId?: string }
+  | { type: 'subscribe_dashboard'; dashboardId: DashboardId }
+  | { type: 'unsubscribe_dashboard'; dashboardId: DashboardId };
 
 export type LeaderboardChannel = 'global' | 'referrals';
 
@@ -159,7 +189,21 @@ export class ActivityFeed {
   /** marketId → set of sockets subscribed for real-time market_update events. */
   private marketUpdateSubscriptions = new Map<string, Set<WebSocket>>();
   /** Per-socket set of market IDs subscribed for market_update (dedup). */
-  private subscribedMarketUpdates = new WeakMap<WebSocket, Set<string>>();  // ── Heartbeat / ping-pong ───────────────────────────────────────────────────
+  private subscribedMarketUpdates = new WeakMap<WebSocket, Set<string>>();
+
+  // ── Observability dashboard subscriptions ───────────────────────────────────
+  /** dashboardId → set of sockets subscribed for real-time dashboard updates. */
+  private dashboardSubscriptions = new Map<DashboardId, Set<WebSocket>>();
+  /** Per-socket set of dashboard IDs this socket has subscribed to (dedup). */
+  private subscribedDashboards = new WeakMap<WebSocket, Set<DashboardId>>();
+  /** dashboardId → timestamp of last push (throttling). */
+  private dashboardLastPush = new Map<DashboardId, number>();
+  /** dashboardId → pending (throttled) payload waiting to be flushed. */
+  private dashboardPending = new Map<DashboardId, DashboardUpdateEvent>();
+  /** dashboardId → timer handle for the throttled flush. */
+  private dashboardFlushTimers = new Map<DashboardId, NodeJS.Timeout>();
+
+  // ── Heartbeat / ping-pong ───────────────────────────────────────────────────
   /** Per-socket count of consecutive missed heartbeats. */
   private missedHeartbeats = new WeakMap<WebSocket, number>();
   /** Server-wide heartbeat interval handle. */
@@ -379,6 +423,41 @@ export class ActivityFeed {
       this.subscribedMarketUpdates.get(ws)?.delete(msg.marketId);
       return;
     }
+
+    // ── Observability dashboard subscriptions ───────────────────────────────
+    if (msg.type === 'subscribe_dashboard' && this._isDashboardId(msg.dashboardId)) {
+      const dashboardId = msg.dashboardId as DashboardId;
+      let dashboards = this.subscribedDashboards.get(ws);
+      if (!dashboards) {
+        dashboards = new Set<DashboardId>();
+        this.subscribedDashboards.set(ws, dashboards);
+      }
+      if (dashboards.has(dashboardId)) {
+        return; // already subscribed — drop duplicate
+      }
+      dashboards.add(dashboardId);
+
+      if (!this.dashboardSubscriptions.has(dashboardId)) {
+        this.dashboardSubscriptions.set(dashboardId, new Set());
+      }
+      this.dashboardSubscriptions.get(dashboardId)!.add(ws);
+
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'subscribed', channel: 'dashboard', dashboardId }));
+      }
+      return;
+    }
+
+    if (msg.type === 'unsubscribe_dashboard' && this._isDashboardId(msg.dashboardId)) {
+      const dashboardId = msg.dashboardId as DashboardId;
+      this.dashboardSubscriptions.get(dashboardId)?.delete(ws);
+      this.subscribedDashboards.get(ws)?.delete(dashboardId);
+      return;
+    }
+  }
+
+  private _isDashboardId(value: unknown): value is DashboardId {
+    return typeof value === 'string' && (DASHBOARD_IDS as readonly string[]).includes(value);
   }
 
   private cleanupSocket(ws: WebSocket, ip?: string): void {
@@ -422,6 +501,14 @@ export class ActivityFeed {
       sockets.delete(ws);
       if (sockets.size === 0) {
         this.marketUpdateSubscriptions.delete(marketId);
+      }
+    }
+
+    // ── Observability dashboard subscriptions ─────────────────────────────
+    for (const [dashboardId, sockets] of this.dashboardSubscriptions.entries()) {
+      sockets.delete(ws);
+      if (sockets.size === 0) {
+        this.dashboardSubscriptions.delete(dashboardId);
       }
     }
 
@@ -517,11 +604,74 @@ export class ActivityFeed {
     }
   }
 
+  /**
+   * Publish an observability dashboard update to all subscribers of that dashboard.
+   *
+   * Pushes are throttled per dashboard: at most one push per
+   * DASHBOARD_PUSH_MIN_INTERVAL_MS, and any pending update is flushed within
+   * DASHBOARD_PUSH_MAX_INTERVAL_MS so clients never wait 5 seconds or more.
+   */
+  publishDashboardUpdate(dashboardId: DashboardId, data: Record<string, unknown>): void {
+    if (!this._isDashboardId(dashboardId)) return;
+
+    const sockets = this.dashboardSubscriptions.get(dashboardId);
+    if (!sockets?.size) return;
+
+    const event: DashboardUpdateEvent = {
+      type: 'dashboard_update',
+      dashboardId,
+      data,
+      timestamp: new Date().toISOString(),
+    };
+
+    const now = Date.now();
+    const lastPush = this.dashboardLastPush.get(dashboardId) ?? 0;
+    const elapsed = now - lastPush;
+
+    if (elapsed >= DASHBOARD_PUSH_MIN_INTERVAL_MS) {
+      this._flushDashboard(dashboardId, event);
+      return;
+    }
+
+    // Within the throttle window — keep only the latest payload and schedule a flush.
+    this.dashboardPending.set(dashboardId, event);
+    if (!this.dashboardFlushTimers.has(dashboardId)) {
+      const delay = Math.min(
+        DASHBOARD_PUSH_MIN_INTERVAL_MS - elapsed,
+        DASHBOARD_PUSH_MAX_INTERVAL_MS,
+      );
+      const timer = setTimeout(() => {
+        this.dashboardFlushTimers.delete(dashboardId);
+        const pending = this.dashboardPending.get(dashboardId);
+        this.dashboardPending.delete(dashboardId);
+        if (pending) this._flushDashboard(dashboardId, pending);
+      }, Math.max(0, delay));
+      if (timer.unref) timer.unref();
+      this.dashboardFlushTimers.set(dashboardId, timer);
+    }
+  }
+
+  private _flushDashboard(dashboardId: DashboardId, event: DashboardUpdateEvent): void {
+    const sockets = this.dashboardSubscriptions.get(dashboardId);
+    if (!sockets?.size) return;
+
+    this.dashboardLastPush.set(dashboardId, Date.now());
+    const payload = JSON.stringify(event);
+    for (const ws of sockets) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+    }
+  }
+
   close(): void {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    for (const timer of this.dashboardFlushTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.dashboardFlushTimers.clear();
+    this.dashboardPending.clear();
     this.wss.close();
   }
 
@@ -531,7 +681,12 @@ export class ActivityFeed {
   }
 
   getSubscriptionRoomCount(): number {
-    return this.subscriptions.size + this.leaderboardSubscriptions.size + this.marketUpdateSubscriptions.size;
+    return (
+      this.subscriptions.size +
+      this.leaderboardSubscriptions.size +
+      this.marketUpdateSubscriptions.size +
+      this.dashboardSubscriptions.size
+    );
   }
 
   getSubscriptionDistribution(): Record<string, number> {
@@ -544,6 +699,9 @@ export class ActivityFeed {
     }
     for (const [marketId, sockets] of this.marketUpdateSubscriptions.entries()) {
       dist[`market_update:${marketId}`] = sockets.size;
+    }
+    for (const [dashboardId, sockets] of this.dashboardSubscriptions.entries()) {
+      dist[`dashboard:${dashboardId}`] = sockets.size;
     }
     dist['leaderboard:global'] = this.globalLeaderboardSubs.size;
     return dist;

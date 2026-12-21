@@ -18,6 +18,7 @@ import type {
   ReferralPayoutResult,
   UserNotification,
   WatchlistMarket,
+  RetentionConfig,
 } from '../types';
 
 import { trackApiRequest, trackError } from './rum';
@@ -43,11 +44,21 @@ type ApiOptions = {
   body?: unknown;
   /** Bearer token — adds Authorization header when provided */
   token?: string;
+  /** Optional AbortSignal to cancel the request externally */
+  signal?: AbortSignal;
 };
 
 async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+
+  // Forward external cancellation to the internal controller.
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   const method = options.method ?? 'GET';
   const init: RequestInit = { method, signal: controller.signal };
@@ -83,6 +94,7 @@ async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
     throw new NetworkError((e as Error).message);
   } finally {
     clearTimeout(timeoutId);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
   trackApiRequest(path, method, elapsed(), res.status);
   if (res.status === 404) throw new NotFoundError();
@@ -108,6 +120,9 @@ export interface MarketFilters {
   category?: MarketCategoryFilter;
   weight_class?: string;
   search?: string;
+  fighter?: string;
+  dateFrom?: string;
+  dateTo?: string;
   sort?: 'date_asc' | 'date_desc' | 'pool_desc';
 }
 
@@ -137,6 +152,9 @@ export async function fetchMarkets(
   if (filters?.category) params.set('category', filters.category);
   if (filters?.weight_class) params.set('weight_class', filters.weight_class);
   if (filters?.search) params.set('search', filters.search);
+  if (filters?.fighter) params.set('fighter', filters.fighter);
+  if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) params.set('dateTo', filters.dateTo);
   if (filters?.sort) params.set('sort', filters.sort);
   if (pagination?.page) params.set('page', pagination.page.toString());
   if (pagination?.limit) params.set('limit', pagination.limit.toString());
@@ -340,6 +358,7 @@ export async function checkWatchlistStatus(
 /**
  * Calls POST /api/feedback.
  * Submits user feedback. Auth is optional — anonymous submissions are accepted.
+ * Auth is optional — pass a token for logged-in users.
  */
 export async function submitFeedback(
   input: {
@@ -374,6 +393,11 @@ export async function submitFeedback(
   }
   const data = await res.json() as { success: boolean; data: { id: number } };
   return data.data;
+  const res = await apiFetch<{ success: boolean; data: { id: number } }>(
+    '/api/feedback',
+    { method: 'POST', body: input, token },
+  );
+  return res.data;
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +407,7 @@ export async function submitFeedback(
 /**
  * Calls POST /api/bug-reports.
  * Submits a bug report. Auth is optional — anonymous submissions are accepted.
+ * Auth is optional — pass a token for logged-in users.
  */
 export async function submitBugReport(
   input: {
@@ -422,59 +447,6 @@ export async function submitBugReport(
   }
   const data = await res.json() as { success: boolean; data: { id: number } };
   return data.data;
-}
-
-import type {
-  WatchlistMarket,
-  RetentionConfig,
-} from '../types';
-
-// ---------------------------------------------------------------------------
-// Feedback
-// ---------------------------------------------------------------------------
-
-/**
- * Calls POST /api/feedback.
- * Auth is optional — pass a token for logged-in users.
- */
-export async function submitFeedback(
-  input: {
-    category: string;
-    rating?: number;
-    message: string;
-    pageUrl?: string;
-  },
-  token?: string,
-): Promise<{ id: number }> {
-  const res = await apiFetch<{ success: boolean; data: { id: number } }>(
-    '/api/feedback',
-    { method: 'POST', body: input, token },
-  );
-  return res.data;
-}
-
-// ---------------------------------------------------------------------------
-// Bug Reports
-// ---------------------------------------------------------------------------
-
-/**
- * Calls POST /api/bug-reports.
- * Auth is optional — pass a token for logged-in users.
- */
-export async function submitBugReport(
-  input: {
-    title: string;
-    description: string;
-    severity?: string;
-    category?: string;
-    stepsToReproduce?: string;
-    expectedBehavior?: string;
-    actualBehavior?: string;
-    pageUrl?: string;
-    browserInfo?: Record<string, unknown>;
-  },
-  token?: string,
-): Promise<{ id: number }> {
   const res = await apiFetch<{ success: boolean; data: { id: number } }>(
     '/api/bug-reports',
     { method: 'POST', body: input, token },
@@ -571,6 +543,242 @@ export async function upsertRetentionConfig(
   const res = await apiFetch<{ success: boolean; data: RetentionConfig }>(
     `/api/admin/retention/${encodeURIComponent(dataType)}`,
     { method: 'PUT', body: updates, token },
+  );
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Observability — Dashboards, Anomalies, Log Insights, Trace Sampling
+// ---------------------------------------------------------------------------
+
+export type ObservabilityDashboardType =
+  | 'operations'
+  | 'performance'
+  | 'business'
+  | 'security'
+  | 'slo'
+  | 'cost';
+
+export interface ObservabilityTimeRange {
+  /** ISO-8601 start timestamp */
+  from?: string;
+  /** ISO-8601 end timestamp */
+  to?: string;
+  /** Relative window, e.g. '15m', '1h', '24h', '7d' */
+  window?: string;
+}
+
+export interface ObservabilityMetricPoint {
+  timestamp: string;
+  value: number;
+}
+
+export interface ObservabilityPanel {
+  id: string;
+  title: string;
+  type: 'line' | 'bar' | 'stat' | 'table' | 'gauge';
+  unit?: string;
+  series: Array<{
+    name: string;
+    points: ObservabilityMetricPoint[];
+  }>;
+}
+
+export interface ObservabilityDashboard {
+  type: ObservabilityDashboardType;
+  title: string;
+  generatedAt: string;
+  /** Suggested refresh interval in milliseconds (target < 5000ms) */
+  refreshIntervalMs: number;
+  panels: ObservabilityPanel[];
+}
+
+export interface ObservabilityAnomaly {
+  id: string;
+  metric: string;
+  detectedAt: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  /** Observed value that triggered detection */
+  value: number;
+  /** Learned baseline value */
+  baseline: number;
+  /** Confidence score in [0, 1] */
+  confidence: number;
+  description?: string;
+}
+
+export interface ObservabilityAnomalyListResponse {
+  anomalies: ObservabilityAnomaly[];
+  total: number;
+}
+
+export interface ObservabilitySuppression {
+  id: string;
+  pattern: string;
+  reason?: string;
+  createdAt: string;
+  expiresAt?: string;
+  active: boolean;
+}
+
+export interface ObservabilitySuppressionListResponse {
+  suppressions: ObservabilitySuppression[];
+  total: number;
+}
+
+export interface ObservabilityLogInsight {
+  id: string;
+  category: 'error_pattern' | 'performance_bottleneck' | 'security_anomaly';
+  title: string;
+  summary: string;
+  occurrences: number;
+  firstSeen: string;
+  lastSeen: string;
+  rootCauseSuggestion?: string;
+  recommendations: string[];
+}
+
+export interface ObservabilityLogInsightsResponse {
+  insights: ObservabilityLogInsight[];
+  generatedAt: string;
+}
+
+export interface ObservabilityTraceSamplingStatus {
+  /** Effective sampling rate in [0, 1] */
+  samplingRate: number;
+  headSamplingRate: number;
+  tailSamplingRate: number;
+  /** Estimated percentage of important traces retained */
+  importantTraceRetentionPct: number;
+  /** Estimated storage savings percentage */
+  storageSavingsPct: number;
+  updatedAt: string;
+}
+
+export interface ObservabilityRequestOptions {
+  /** Admin bearer token — required for admin-only observability endpoints */
+  token?: string;
+  /** Optional AbortSignal to cancel the request */
+  signal?: AbortSignal;
+}
+
+function buildTimeRangeQuery(range?: ObservabilityTimeRange): string {
+  const params = new URLSearchParams();
+  if (range?.from) params.set('from', range.from);
+  if (range?.to) params.set('to', range.to);
+  if (range?.window) params.set('window', range.window);
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+/**
+ * Calls GET /api/admin/observability/dashboards/:type.
+ * Returns the dashboard payload for the requested dashboard type. Admin only.
+ */
+export async function fetchObservabilityDashboard(
+  type: ObservabilityDashboardType,
+  range?: ObservabilityTimeRange,
+  options: ObservabilityRequestOptions = {},
+): Promise<ObservabilityDashboard> {
+  const res = await apiFetch<{ success: boolean; data: ObservabilityDashboard }>(
+    `/api/admin/observability/dashboards/${encodeURIComponent(type)}${buildTimeRangeQuery(range)}`,
+    { method: 'GET', token: options.token, signal: options.signal },
+  );
+  return res.data;
+}
+
+/**
+ * Calls GET /api/admin/observability/anomalies.
+ * Returns detected anomalies, optionally filtered by severity. Admin only.
+ */
+export async function fetchObservabilityAnomalies(
+  params?: { severity?: ObservabilityAnomaly['severity']; window?: string; limit?: number },
+  options: ObservabilityRequestOptions = {},
+): Promise<ObservabilityAnomalyListResponse> {
+  const search = new URLSearchParams();
+  if (params?.severity) search.set('severity', params.severity);
+  if (params?.window) search.set('window', params.window);
+  if (params?.limit) search.set('limit', String(params.limit));
+  const qs = search.toString();
+  const res = await apiFetch<{ success: boolean; data: ObservabilityAnomalyListResponse }>(
+    `/api/admin/observability/anomalies${qs ? `?${qs}` : ''}`,
+    { method: 'GET', token: options.token, signal: options.signal },
+  );
+  return res.data;
+}
+
+/**
+ * Calls GET /api/admin/observability/suppressions.
+ * Returns alert suppression rules. Admin only.
+ */
+export async function fetchObservabilitySuppressions(
+  options: ObservabilityRequestOptions = {},
+): Promise<ObservabilitySuppressionListResponse> {
+  const res = await apiFetch<{ success: boolean; data: ObservabilitySuppressionListResponse }>(
+    '/api/admin/observability/suppressions',
+    { method: 'GET', token: options.token, signal: options.signal },
+  );
+  return res.data;
+}
+
+/**
+ * Calls POST /api/admin/observability/suppressions.
+ * Creates an alert suppression rule for a known pattern. Admin only.
+ */
+export async function createObservabilitySuppression(
+  input: { pattern: string; reason?: string; expiresAt?: string },
+  options: ObservabilityRequestOptions = {},
+): Promise<ObservabilitySuppression> {
+  const res = await apiFetch<{ success: boolean; data: ObservabilitySuppression }>(
+    '/api/admin/observability/suppressions',
+    { method: 'POST', body: input, token: options.token, signal: options.signal },
+  );
+  return res.data;
+}
+
+/**
+ * Calls DELETE /api/admin/observability/suppressions/:id.
+ * Removes an alert suppression rule. Admin only.
+ */
+export async function deleteObservabilitySuppression(
+  id: string,
+  options: ObservabilityRequestOptions = {},
+): Promise<void> {
+  await apiFetch(
+    `/api/admin/observability/suppressions/${encodeURIComponent(id)}`,
+    { method: 'DELETE', token: options.token, signal: options.signal },
+  );
+}
+
+/**
+ * Calls GET /api/admin/observability/log-insights.
+ * Returns generated log insights with root cause suggestions. Admin only.
+ */
+export async function fetchObservabilityLogInsights(
+  params?: { window?: string; category?: ObservabilityLogInsight['category'] },
+  options: ObservabilityRequestOptions = {},
+): Promise<ObservabilityLogInsightsResponse> {
+  const search = new URLSearchParams();
+  if (params?.window) search.set('window', params.window);
+  if (params?.category) search.set('category', params.category);
+  const qs = search.toString();
+  const res = await apiFetch<{ success: boolean; data: ObservabilityLogInsightsResponse }>(
+    `/api/admin/observability/log-insights${qs ? `?${qs}` : ''}`,
+    { method: 'GET', token: options.token, signal: options.signal },
+  );
+  return res.data;
+}
+
+/**
+ * Calls GET /api/admin/observability/trace-sampling.
+ * Returns the current adaptive trace sampling status. Admin only.
+ */
+export async function fetchObservabilityTraceSamplingStatus(
+  options: ObservabilityRequestOptions = {},
+): Promise<ObservabilityTraceSamplingStatus> {
+  const res = await apiFetch<{ success: boolean; data: ObservabilityTraceSamplingStatus }>(
+    '/api/admin/observability/trace-sampling',
+    { method: 'GET', token: options.token, signal: options.signal },
   );
   return res.data;
 }

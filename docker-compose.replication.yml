@@ -1,0 +1,303 @@
+version: '3.9'
+
+# PostgreSQL Streaming Replication Setup with Automatic Failover
+# This compose file sets up a primary database with two standby replicas
+# for high availability with automatic failover.
+#
+# Architecture:
+# - postgres-primary: Primary database (read/write)
+# - postgres-standby1: Standby replica (read-only)
+# - postgres-standby2: Standby replica (read-only)
+# - pgbouncer-primary: Connection pooling for primary
+# - pgbouncer-standby: Connection pooling for standby reads
+# - pgadmin: PostgreSQL administration (optional)
+#
+# Requirements:
+# RPO < 1 minute, RTO < 5 minutes, Failover success > 99.9%
+
+services:
+  # ==============================================================================
+  # PRIMARY DATABASE
+  # ==============================================================================
+  postgres-primary:
+    image: postgres:15-alpine
+    container_name: postgres-primary
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bankerchanger
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-bankerchanger}
+      POSTGRES_DB: bankerchanger
+      POSTGRES_INITDB_ARGS: >
+        -c max_wal_senders=10
+        -c max_replication_slots=10
+        -c wal_level=logical
+        -c wal_keep_size=1GB
+        -c synchronous_commit=remote_apply
+        -c synchronous_standby_names='standby1,standby2'
+        -c archive_mode=on
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_primary_data:/var/lib/postgresql/data
+      - ./deployment/postgresql/primary-postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./deployment/postgresql/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./deployment/postgresql/init-replication.sql:/docker-entrypoint-initdb.d/01-init-replication.sql:ro
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          pg_isready -U bankerchanger -h localhost && \
+          psql -U bankerchanger -d bankerchanger -c "SELECT 1" && \
+          psql -U bankerchanger -d bankerchanger -c "SELECT COUNT(*) FROM pg_replication_slots WHERE active" | grep -q "."
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - stellar-network
+    labels:
+      service: database
+      tier: primary
+
+  # ==============================================================================
+  # STANDBY REPLICA 1 (Priority 1 for failover)
+  # ==============================================================================
+  postgres-standby1:
+    image: postgres:15-alpine
+    container_name: postgres-standby1
+    restart: unless-stopped
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    environment:
+      PGUSER: replicator
+      PGPASSWORD: ${REPLICATOR_PASSWORD:-replicator}
+    volumes:
+      - postgres_standby1_data:/var/lib/postgresql/data
+      - ./deployment/postgresql/standby-postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./deployment/postgresql/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./deployment/postgresql/standby-entry.sh:/docker-entrypoint-initdb.d/standby-entry.sh:ro
+    ports:
+      - '5433:5432'
+    command:
+      - bash
+      - -c
+      - |
+        rm -rf /var/lib/postgresql/data/*
+        
+        # Create replication user and slot on primary if not exists
+        PGPASSWORD='${DB_PASSWORD:-bankerchanger}' psql -h postgres-primary -U bankerchanger -d bankerchanger -c \
+          "SELECT 1 FROM pg_user WHERE usename='replicator'" >/dev/null 2>&1 || \
+        PGPASSWORD='${DB_PASSWORD:-bankerchanger}' psql -h postgres-primary -U bankerchanger -d bankerchanger -c \
+          "CREATE ROLE replicator WITH REPLICATION LOGIN ENCRYPTED PASSWORD '${REPLICATOR_PASSWORD:-replicator}'; GRANT CONNECT ON DATABASE bankerchanger TO replicator;"
+        
+        # Create physical replication slot on primary
+        PGPASSWORD='${DB_PASSWORD:-bankerchanger}' psql -h postgres-primary -U bankerchanger -d bankerchanger -c \
+          "SELECT pg_create_physical_replication_slot('standby_slot_1', false)" >/dev/null 2>&1 || true
+        
+        # Base backup from primary
+        pg_basebackup \
+          -h postgres-primary \
+          -U replicator \
+          -D /var/lib/postgresql/data \
+          -Fp \
+          -Xs \
+          -R \
+          -v \
+          -P \
+          -C \
+          -S standby_slot_1 || exit 1
+        
+        # Start PostgreSQL in recovery/standby mode
+        exec postgres \
+          -c config_file=/etc/postgresql/postgresql.conf \
+          -c hba_file=/etc/postgresql/pg_hba.conf
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          pg_isready -U replicator -h localhost && \
+          psql -U replicator -h localhost -c "SELECT 1" && \
+          psql -U replicator -h localhost -c "SELECT pg_is_in_recovery()" | grep -q "t"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - stellar-network
+    labels:
+      service: database
+      tier: standby
+      priority: '1'
+
+  # ==============================================================================
+  # STANDBY REPLICA 2 (Priority 2 for failover)
+  # ==============================================================================
+  postgres-standby2:
+    image: postgres:15-alpine
+    container_name: postgres-standby2
+    restart: unless-stopped
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    environment:
+      PGUSER: replicator
+      PGPASSWORD: ${REPLICATOR_PASSWORD:-replicator}
+    volumes:
+      - postgres_standby2_data:/var/lib/postgresql/data
+      - ./deployment/postgresql/standby-postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./deployment/postgresql/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    ports:
+      - '5434:5432'
+    command:
+      - bash
+      - -c
+      - |
+        rm -rf /var/lib/postgresql/data/*
+        
+        # Create physical replication slot on primary
+        PGPASSWORD='${DB_PASSWORD:-bankerchanger}' psql -h postgres-primary -U bankerchanger -d bankerchanger -c \
+          "SELECT pg_create_physical_replication_slot('standby_slot_2', false)" >/dev/null 2>&1 || true
+        
+        # Base backup from primary
+        pg_basebackup \
+          -h postgres-primary \
+          -U replicator \
+          -D /var/lib/postgresql/data \
+          -Fp \
+          -Xs \
+          -R \
+          -v \
+          -P \
+          -C \
+          -S standby_slot_2 || exit 1
+        
+        # Start PostgreSQL in recovery/standby mode
+        exec postgres \
+          -c config_file=/etc/postgresql/postgresql.conf \
+          -c hba_file=/etc/postgresql/pg_hba.conf
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          pg_isready -U replicator -h localhost && \
+          psql -U replicator -h localhost -c "SELECT 1" && \
+          psql -U replicator -h localhost -c "SELECT pg_is_in_recovery()" | grep -q "t"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - stellar-network
+    labels:
+      service: database
+      tier: standby
+      priority: '2'
+
+  # ==============================================================================
+  # CONNECTION POOLING (PgBouncer) FOR PRIMARY
+  # ==============================================================================
+  pgbouncer-primary:
+    image: edoburu/pgbouncer:latest
+    container_name: pgbouncer-primary
+    restart: unless-stopped
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://bankerchanger:${DB_PASSWORD:-bankerchanger}@postgres-primary:5432/bankerchanger
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 500
+      DEFAULT_POOL_SIZE: 20
+      MIN_POOL_SIZE: 5
+    ports:
+      - '6432:6379'
+    volumes:
+      - ./deployment/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./deployment/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    networks:
+      - stellar-network
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - psql -U bankerchanger -h localhost -p 6379 -c "SELECT 1" || false
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ==============================================================================
+  # MONITORING AND FAILOVER SERVICE
+  # ==============================================================================
+  replication-monitor:
+    build:
+      context: .
+      dockerfile: ./deployment/Dockerfile.monitor
+    container_name: replication-monitor
+    restart: unless-stopped
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    environment:
+      PRIMARY_HOST: postgres-primary
+      PRIMARY_PORT: 5432
+      STANDBY1_HOST: postgres-standby1
+      STANDBY1_PORT: 5432
+      STANDBY2_HOST: postgres-standby2
+      STANDBY2_PORT: 5432
+      DB_USER: bankerchanger
+      DB_PASSWORD: ${DB_PASSWORD:-bankerchanger}
+      REPLICATOR_USER: replicator
+      REPLICATOR_PASSWORD: ${REPLICATOR_PASSWORD:-replicator}
+      REPLICATION_LAG_THRESHOLD_SECONDS: '60'
+      REPLICATION_LAG_THRESHOLD_BYTES: '1048576'
+      FAILOVER_ENABLED: 'true'
+      FAILOVER_CHECK_INTERVAL_SECONDS: '30'
+      LOG_LEVEL: info
+    ports:
+      - '9090:9090'  # Prometheus metrics
+    volumes:
+      - ./logs/replication:/logs
+    networks:
+      - stellar-network
+    labels:
+      service: monitoring
+      critical: 'true'
+
+  # ==============================================================================
+  # OPTIONAL: PGADMIN FOR ADMINISTRATION
+  # ==============================================================================
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+    ports:
+      - '5050:80'
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    networks:
+      - stellar-network
+    profiles:
+      - optional
+
+volumes:
+  postgres_primary_data:
+    driver: local
+  postgres_standby1_data:
+    driver: local
+  postgres_standby2_data:
+    driver: local
+  pgadmin_data:
+    driver: local
+
+networks:
+  stellar-network:
+    driver: bridge

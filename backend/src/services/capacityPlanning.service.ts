@@ -420,6 +420,28 @@ function exponentialSmoothing(values: number[], alpha: number = 0.3, daysAhead: 
   };
 }
 
+export function calculateForecastMape(values: number[]): number {
+  if (values.length < 4) return 1;
+
+  const firstTestIndex = Math.max(3, Math.floor(values.length * 0.8));
+  if (firstTestIndex >= values.length) return 1;
+
+  let totalError = 0;
+  let predictions = 0;
+
+  for (let index = firstTestIndex; index < values.length; index += 1) {
+    const trainingValues = values.slice(0, index);
+    const linear = linearRegression(trainingValues, 1);
+    const smoothed = exponentialSmoothing(trainingValues, 0.3, 1);
+    const predicted = linear.rSquared < 0.3 ? smoothed.value : linear.value;
+    totalError +=
+      Math.abs(values[index] - predicted) / Math.max(Math.abs(values[index]), 1);
+    predictions += 1;
+  }
+
+  return Math.min(1, totalError / predictions);
+}
+
 /**
  * Generate forecast for a metric
  */
@@ -459,6 +481,7 @@ export async function forecast(
     // Weighted ensemble: prefer linear regression for clear trends, ES for noise
     const useES = lr.rSquared < 0.3; // if poor fit, use ES
     const result = useES ? es : lr;
+    result.mape = calculateForecastMape(values);
 
     // Store forecast
     const forecastDate = new Date();

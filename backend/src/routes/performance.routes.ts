@@ -10,8 +10,132 @@ import { logger } from '../utils/logger';
 import * as queryOptimization from '../services/query-optimization.service';
 import * as memoryDetection from '../services/memory-leak-detection.service';
 import * as cacheStrategy from '../services/cache-strategy.service';
+import * as traceSampling from '../services/trace-sampling.service';
 
 const router = Router();
+
+/**
+ * Performance dashboard payload cache.
+ * Dashboards poll frequently; serving a short-lived cached aggregate keeps
+ * load time well under the 2 second budget and keeps updates fresh (<5s).
+ */
+const DASHBOARD_CACHE_TTL_MS = 3000;
+const DASHBOARD_DEFAULT_WINDOW_MINUTES = 15;
+const DASHBOARD_MAX_WINDOW_MINUTES = 1440;
+
+interface DashboardCacheEntry {
+  expiresAt: number;
+  payload: unknown;
+}
+
+const dashboardCache = new Map<string, DashboardCacheEntry>();
+
+function getCachedDashboard(key: string): unknown | undefined {
+  const entry = dashboardCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    dashboardCache.delete(key);
+    return undefined;
+  }
+  return entry.payload;
+}
+
+function setCachedDashboard(key: string, payload: unknown): void {
+  dashboardCache.set(key, { expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS, payload });
+  // Bound the cache so arbitrary window values cannot grow it without limit.
+  if (dashboardCache.size > 64) {
+    const oldestKey = dashboardCache.keys().next().value;
+    if (oldestKey !== undefined) dashboardCache.delete(oldestKey);
+  }
+}
+
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+/**
+ * GET /performance/dashboard
+ * Single cached payload for the performance dashboard:
+ * latency percentiles, throughput, slow queries and cache statistics.
+ */
+router.get('/dashboard', async (req: Request, res: Response) => {
+  try {
+    const requestedWindow = parseInt(req.query.windowMinutes as string) || DASHBOARD_DEFAULT_WINDOW_MINUTES;
+    const windowMinutes = Math.min(Math.max(requestedWindow, 1), DASHBOARD_MAX_WINDOW_MINUTES);
+    const cacheKey = `dashboard:${windowMinutes}`;
+
+    const cached = getCachedDashboard(cacheKey);
+    if (cached) {
+      res.setHeader('X-Dashboard-Cache', 'HIT');
+      return res.json(cached);
+    }
+
+    const [queries, cacheStats, recommendations] = await Promise.all([
+      queryOptimization.getTopSlowQueries(10),
+      cacheStrategy.getCacheStats(),
+      queryOptimization.getOptimizationRecommendations(),
+    ]);
+
+    const latencies = (queries as Array<{ avgDurationMs?: number; maxDurationMs?: number; durationMs?: number }>)
+      .map((q) => q.avgDurationMs ?? q.durationMs ?? q.maxDurationMs ?? 0)
+      .filter((v) => typeof v === 'number' && Number.isFinite(v))
+      .sort((a, b) => a - b);
+
+    const totalCalls = (queries as Array<{ calls?: number; count?: number }>)
+      .reduce((sum, q) => sum + (q.calls ?? q.count ?? 0), 0);
+
+    const payload = {
+      timestamp: new Date().toISOString(),
+      windowMinutes,
+      latency: {
+        sampleCount: latencies.length,
+        p50Ms: percentile(latencies, 50),
+        p95Ms: percentile(latencies, 95),
+        p99Ms: percentile(latencies, 99),
+        maxMs: latencies.length ? latencies[latencies.length - 1] : 0,
+      },
+      throughput: {
+        totalCalls,
+        callsPerMinute: windowMinutes > 0 ? Number((totalCalls / windowMinutes).toFixed(2)) : 0,
+      },
+      slowQueries: queries.slice(0, 10),
+      cache: {
+        keyCount: cacheStats.keyCount,
+        hitRate: cacheStats.hitRate,
+        hitRatePercent: (cacheStats.hitRate * 100).toFixed(1),
+        memoryUsage: cacheStats.memoryUsage,
+      },
+      recommendations,
+    };
+
+    setCachedDashboard(cacheKey, payload);
+    res.setHeader('X-Dashboard-Cache', 'MISS');
+    res.json(payload);
+  } catch (err) {
+    logger.error({ err }, 'Performance dashboard aggregation failed');
+    res.status(500).json({ error: 'Performance dashboard aggregation failed' });
+  }
+});
+
+/**
+ * GET /performance/trace-sampling
+ * Current adaptive sampling rates and important-transaction retention.
+ */
+router.get('/trace-sampling', async (req: Request, res: Response) => {
+  try {
+    const status = traceSampling.getSamplingStatus();
+
+    res.json({
+      timestamp: new Date().toISOString(),
+      ...status,
+    });
+  } catch (err) {
+    logger.error({ err }, 'Trace sampling status retrieval failed');
+    res.status(500).json({ error: 'Trace sampling status retrieval failed' });
+  }
+});
 
 /**
  * GET /performance/health

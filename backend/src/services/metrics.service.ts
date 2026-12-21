@@ -387,6 +387,308 @@ export const eventLoopLagMs = new Gauge({
   help: 'Event loop lag in milliseconds',
 });
 
+// ════════════════════════════════════════════════════════════════════════════
+// ── Disaster Recovery Metrics ─────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking replication lag to the secondary region in seconds (RPO signal). */
+export const drReplicationLagSeconds = new Gauge({
+  name: 'dr_replication_lag_seconds',
+  help: 'Replication lag to the secondary region in seconds',
+  labelNames: ['region', 'component'] as const,
+});
+
+/** Counter tracking DR failover events, labeled by component and outcome. */
+export const drFailoverEventsTotal = new Counter({
+  name: 'dr_failover_events_total',
+  help: 'Total number of DR failover events',
+  labelNames: ['component', 'trigger', 'outcome'] as const,
+});
+
+/** Histogram tracking measured RTO (recovery time objective) in seconds. */
+export const drRtoSeconds = new Histogram({
+  name: 'dr_rto_seconds',
+  help: 'Measured recovery time objective in seconds',
+  labelNames: ['component'] as const,
+  buckets: [60, 300, 600, 900, 1800, 2700, 3600, 7200],
+});
+
+/** Histogram tracking measured RPO (recovery point objective) in seconds. */
+export const drRpoSeconds = new Histogram({
+  name: 'dr_rpo_seconds',
+  help: 'Measured recovery point objective in seconds',
+  labelNames: ['component'] as const,
+  buckets: [60, 300, 600, 900, 1800, 3600],
+});
+
+/** Counter tracking DR drill outcomes (success/failure). */
+export const drDrillRunsTotal = new Counter({
+  name: 'dr_drill_runs_total',
+  help: 'Total number of DR drill runs',
+  labelNames: ['drill', 'outcome'] as const,
+});
+
+/** Gauge tracking the last DR drill success (1 = success, 0 = failure). */
+export const drDrillLastSuccess = new Gauge({
+  name: 'dr_drill_last_success',
+  help: 'Whether the last DR drill succeeded (1 = success, 0 = failure)',
+  labelNames: ['drill'] as const,
+});
+
+/** Gauge tracking the timestamp (epoch seconds) of the last successful DR drill. */
+export const drDrillLastSuccessTimestamp = new Gauge({
+  name: 'dr_drill_last_success_timestamp_seconds',
+  help: 'Unix timestamp of the last successful DR drill',
+  labelNames: ['drill'] as const,
+});
+
+/** Gauge tracking backup freshness in seconds (age of the latest backup). */
+export const drBackupAgeSeconds = new Gauge({
+  name: 'dr_backup_age_seconds',
+  help: 'Age of the most recent backup in seconds',
+  labelNames: ['region', 'component'] as const,
+});
+
+/** Gauge tracking sync verification status between primary and secondary (1 = in sync, 0 = out of sync). */
+export const drSyncVerificationStatus = new Gauge({
+  name: 'dr_sync_verification_status',
+  help: 'Whether primary and secondary are in sync (1 = in sync, 0 = out of sync)',
+  labelNames: ['component'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Security & Compliance Metrics ─────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking security scan findings by stage, scanner, and severity. */
+export const securityScanFindingsTotal = new Counter({
+  name: 'security_scan_findings_total',
+  help: 'Total number of security scan findings',
+  labelNames: ['stage', 'scanner', 'severity'] as const,
+});
+
+/** Histogram tracking security scan duration in seconds. */
+export const securityScanDurationSeconds = new Histogram({
+  name: 'security_scan_duration_seconds',
+  help: 'Duration of security scans in seconds',
+  labelNames: ['stage', 'scanner'] as const,
+  buckets: [1, 5, 10, 30, 60, 120, 300, 600],
+});
+
+/** Counter tracking deployments blocked by security gates. */
+export const securityBlockedDeploymentsTotal = new Counter({
+  name: 'security_blocked_deployments_total',
+  help: 'Total number of deployments blocked by security gates',
+  labelNames: ['stage', 'reason'] as const,
+});
+
+/** Counter tracking Kubernetes policy violations. */
+export const k8sPolicyViolationsTotal = new Counter({
+  name: 'k8s_policy_violations_total',
+  help: 'Total number of Kubernetes policy violations',
+  labelNames: ['policy', 'namespace', 'severity'] as const,
+});
+
+/** Gauge tracking Kubernetes secret encryption status (1 = encrypted, 0 = not encrypted). */
+export const k8sSecretEncryptionStatus = new Gauge({
+  name: 'k8s_secret_encryption_status',
+  help: 'Whether Kubernetes secrets are encrypted at rest (1 = encrypted, 0 = not encrypted)',
+  labelNames: ['cluster'] as const,
+});
+
+/** Counter tracking Kubernetes audit log events. */
+export const k8sAuditEventsTotal = new Counter({
+  name: 'k8s_audit_events_total',
+  help: 'Total number of Kubernetes audit log events',
+  labelNames: ['verb', 'resource', 'outcome'] as const,
+});
+
+/** Counter tracking runtime security alerts raised post-deploy. */
+export const runtimeSecurityAlertsTotal = new Counter({
+  name: 'runtime_security_alerts_total',
+  help: 'Total number of runtime security alerts',
+  labelNames: ['severity', 'source'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Cost Optimization Metrics ─────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking estimated monthly cost per service in USD. */
+export const costPerServiceUsd = new Gauge({
+  name: 'cost_per_service_usd',
+  help: 'Estimated monthly cost per service in USD',
+  labelNames: ['service', 'provider'] as const,
+});
+
+/** Gauge tracking total estimated monthly cloud cost in USD. */
+export const totalCloudCostUsd = new Gauge({
+  name: 'total_cloud_cost_usd',
+  help: 'Total estimated monthly cloud cost in USD',
+  labelNames: ['provider'] as const,
+});
+
+/** Gauge tracking cumulative right-sizing savings in USD. */
+export const costRightSizingSavingsUsd = new Gauge({
+  name: 'cost_right_sizing_savings_usd',
+  help: 'Cumulative savings from right-sizing in USD',
+  labelNames: ['service'] as const,
+});
+
+/** Gauge tracking the share of compute running on spot instances (0-1). */
+export const costSpotInstanceUsageRatio = new Gauge({
+  name: 'cost_spot_instance_usage_ratio',
+  help: 'Share of compute running on spot instances (0-1)',
+  labelNames: ['service'] as const,
+});
+
+/** Gauge tracking the share of compute covered by reserved instances (0-1). */
+export const costReservedInstanceCoverageRatio = new Gauge({
+  name: 'cost_reserved_instance_coverage_ratio',
+  help: 'Share of compute covered by reserved instances (0-1)',
+  labelNames: ['service'] as const,
+});
+
+/** Gauge tracking storage volume by tier in bytes. */
+export const costStorageTierBytes = new Gauge({
+  name: 'cost_storage_tier_bytes',
+  help: 'Storage volume by tier in bytes',
+  labelNames: ['tier'] as const,
+});
+
+/** Gauge tracking estimated monthly network cost in USD. */
+export const costNetworkUsd = new Gauge({
+  name: 'cost_network_usd',
+  help: 'Estimated monthly network cost in USD',
+  labelNames: ['direction', 'region'] as const,
+});
+
+/** Gauge tracking cost reduction achieved versus baseline (0-1). */
+export const costReductionRatio = new Gauge({
+  name: 'cost_reduction_ratio',
+  help: 'Cost reduction achieved versus baseline (0-1)',
+  labelNames: ['scope'] as const,
+// ── Compliance & Security Metrics (GDPR, Vulnerability Mgmt, Secrets) ────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking GDPR data export (right to access / portability) requests by outcome. */
+export const gdprExportRequestsTotal = new Counter({
+  name: 'gdpr_export_requests_total',
+  help: 'Total number of GDPR data export requests',
+  labelNames: ['status'] as const,
+});
+
+/** Gauge tracking the GDPR data export success rate (0-1), target 99%+. */
+export const gdprExportSuccessRate = new Gauge({
+  name: 'gdpr_export_success_rate',
+  help: 'GDPR data export success rate (0-1)',
+});
+
+/** Counter tracking GDPR erasure requests by outcome. */
+export const gdprErasureRequestsTotal = new Counter({
+  name: 'gdpr_erasure_requests_total',
+  help: 'Total number of GDPR erasure requests',
+  labelNames: ['status'] as const,
+});
+
+/** Gauge tracking GDPR erasure requests that breached the 30-day SLA. */
+export const gdprErasureSlaBreaches = new Gauge({
+  name: 'gdpr_erasure_sla_breaches',
+  help: 'Number of GDPR erasure requests that exceeded the 30-day SLA',
+});
+
+/** Counter tracking GDPR rectification requests by outcome. */
+export const gdprRectificationRequestsTotal = new Counter({
+  name: 'gdpr_rectification_requests_total',
+  help: 'Total number of GDPR rectification requests',
+  labelNames: ['status'] as const,
+});
+
+/** Counter tracking GDPR personal data breach notifications sent. */
+export const gdprBreachNotificationsTotal = new Counter({
+  name: 'gdpr_breach_notifications_total',
+  help: 'Total number of GDPR personal data breach notifications sent',
+  labelNames: ['recipient'] as const,
+});
+
+/** Gauge tracking the number of currently unpatched vulnerabilities. */
+export const unpatchedVulnerabilitiesGauge = new Gauge({
+  name: 'unpatched_vulnerabilities',
+  help: 'Number of currently unpatched vulnerabilities',
+  labelNames: ['severity', 'source'] as const,
+});
+
+/** Counter tracking critical vulnerability remediation SLA breaches (48h). */
+export const criticalRemediationSlaBreachesTotal = new Counter({
+  name: 'critical_remediation_sla_breaches_total',
+  help: 'Total number of critical vulnerability remediation SLA breaches',
+  labelNames: ['source'] as const,
+});
+
+/** Gauge tracking secret rotation status per secret (1 = rotated within policy, 0 = overdue). */
+export const secretRotationStatusGauge = new Gauge({
+  name: 'secret_rotation_status',
+  help: 'Secret rotation status (1 = compliant, 0 = overdue)',
+  labelNames: ['secret_name', 'environment'] as const,
+});
+
+/** Counter tracking secret rotation events by outcome. */
+export const secretRotationEventsTotal = new Counter({
+  name: 'secret_rotation_events_total',
+  help: 'Total number of secret rotation events',
+  labelNames: ['secret_name', 'status'] as const,
+});
+
+/** Counter tracking detected secret leakage incidents. */
+export const secretLeakageDetectedTotal = new Counter({
+  name: 'secret_leakage_detected_total',
+  help: 'Total number of secret leakage incidents detected',
+  labelNames: ['source'] as const,
+// ── Canary Deployment Metrics ─────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking the percentage of traffic currently routed to the canary. */
+export const canaryTrafficWeightPercent = new Gauge({
+  name: 'canary_traffic_weight_percent',
+  help: 'Percentage of traffic currently routed to the canary deployment',
+  labelNames: ['deployment'] as const,
+});
+
+/** Gauge tracking the observed error rate (0-1) for a deployment track. */
+export const canaryErrorRate = new Gauge({
+  name: 'canary_error_rate',
+  help: 'Observed error rate (0-1) for a deployment track',
+  labelNames: ['deployment', 'track'] as const,
+});
+
+/** Gauge tracking the observed p95 request latency in seconds for a deployment track. */
+export const canaryLatencyP95Seconds = new Gauge({
+  name: 'canary_latency_p95_seconds',
+  help: 'Observed p95 request latency in seconds for a deployment track',
+  labelNames: ['deployment', 'track'] as const,
+});
+
+/** Gauge tracking the remaining error budget (0-1) for a deployment. */
+export const canaryErrorBudgetRemaining = new Gauge({
+  name: 'canary_error_budget_remaining',
+  help: 'Remaining error budget (0-1) for a canary deployment',
+  labelNames: ['deployment'] as const,
+});
+
+/** Counter tracking canary rollbacks, labeled by deployment and reason. */
+export const canaryRollbacksTotal = new Counter({
+  name: 'canary_rollbacks_total',
+  help: 'Total number of canary rollbacks',
+  labelNames: ['deployment', 'reason'] as const,
+});
+
+/** Counter tracking canary traffic-shift promotions (weight increases). */
+export const canaryPromotionsTotal = new Counter({
+  name: 'canary_promotions_total',
+  help: 'Total number of canary traffic-shift promotions',
+  labelNames: ['deployment'] as const,
+});
+
 export type MetricsExportFormat = 'json' | 'csv';
 
 function escapeCsv(value: string): string {
@@ -628,5 +930,313 @@ export function recordCostSnapshot(snapshot: CostSnapshot): void {
   for (const anomaly of snapshot.anomalies ?? []) {
     costAnomaliesDetectedTotal.inc({ severity: anomaly.severity }, anomaly.count ?? 1);
   }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Dashboards ──────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking dashboard data cache hits. */
+export const dashboardCacheHitsTotal = new Counter({
+  name: 'observability_dashboard_cache_hits_total',
+  help: 'Total number of dashboard data cache hits',
+  labelNames: ['dashboard'] as const,
+});
+
+/** Counter tracking dashboard data cache misses. */
+export const dashboardCacheMissesTotal = new Counter({
+  name: 'observability_dashboard_cache_misses_total',
+  help: 'Total number of dashboard data cache misses',
+  labelNames: ['dashboard'] as const,
+});
+
+/** Histogram tracking dashboard render latency in seconds. */
+export const dashboardRenderLatency = new Histogram({
+  name: 'observability_dashboard_render_latency_seconds',
+  help: 'Latency of dashboard data rendering in seconds',
+  labelNames: ['dashboard'] as const,
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5],
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Anomaly Detection ───────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking anomalies detected, labeled by metric and severity. */
+export const anomaliesDetectedTotal = new Counter({
+  name: 'observability_anomalies_detected_total',
+  help: 'Total number of anomalies detected',
+  labelNames: ['metric', 'severity'] as const,
+});
+
+/** Counter tracking alerts suppressed due to known patterns. */
+export const anomalyAlertsSuppressedTotal = new Counter({
+  name: 'observability_anomaly_alerts_suppressed_total',
+  help: 'Total number of anomaly alerts suppressed',
+  labelNames: ['metric', 'reason'] as const,
+});
+
+/** Gauge tracking the estimated accuracy of the anomaly detection model (0-1). */
+export const anomalyModelAccuracy = new Gauge({
+  name: 'observability_anomaly_model_accuracy',
+  help: 'Estimated accuracy of the anomaly detection model (0-1)',
+  labelNames: ['metric'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Log Insights ────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking log insights generated, labeled by insight category. */
+export const logInsightsGeneratedTotal = new Counter({
+  name: 'observability_log_insights_generated_total',
+  help: 'Total number of log insights generated',
+  labelNames: ['category'] as const,
+});
+
+/** Counter tracking root cause suggestions produced. */
+export const logRootCauseSuggestionsTotal = new Counter({
+  name: 'observability_log_root_cause_suggestions_total',
+  help: 'Total number of root cause suggestions produced',
+  labelNames: ['category'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Trace Sampling ──────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking traces sampled at the head of the request. */
+export const tracesHeadSampledTotal = new Counter({
+  name: 'observability_traces_head_sampled_total',
+  help: 'Total number of traces sampled via head-based sampling',
+});
+
+/** Counter tracking traces retained by tail-based sampling. */
+export const tracesTailRetainedTotal = new Counter({
+  name: 'observability_traces_tail_retained_total',
+  help: 'Total number of traces retained by tail-based sampling',
+  labelNames: ['reason'] as const,
+});
+
+/** Counter tracking traces dropped by the sampler. */
+export const tracesDroppedTotal = new Counter({
+  name: 'observability_traces_dropped_total',
+  help: 'Total number of traces dropped by the sampler',
+  labelNames: ['reason'] as const,
+});
+
+/** Gauge tracking the ratio of important transactions lost to sampling (0-1). */
+export const importantTraceLossRatio = new Gauge({
+  name: 'observability_important_trace_loss_ratio',
+  help: 'Ratio of important transactions lost to trace sampling (0-1)',
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Suite: Instrumentation Helpers ─────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+export function recordDashboardCacheHit(dashboard: string): void {
+  dashboardCacheHitsTotal.inc({ dashboard });
+}
+
+export function recordDashboardCacheMiss(dashboard: string): void {
+  dashboardCacheMissesTotal.inc({ dashboard });
+}
+
+export function recordDashboardRenderLatency(dashboard: string, seconds: number): void {
+  dashboardRenderLatency.observe({ dashboard }, seconds);
+}
+
+export function recordAnomalyDetected(metric: string, severity: string): void {
+  anomaliesDetectedTotal.inc({ metric, severity });
+}
+
+export function recordAnomalyAlertSuppressed(metric: string, reason: string): void {
+  anomalyAlertsSuppressedTotal.inc({ metric, reason });
+}
+
+export function setAnomalyModelAccuracy(metric: string, accuracy: number): void {
+  anomalyModelAccuracy.set({ metric }, accuracy);
+}
+
+export function recordLogInsightGenerated(category: string): void {
+  logInsightsGeneratedTotal.inc({ category });
+}
+
+export function recordLogRootCauseSuggestion(category: string): void {
+  logRootCauseSuggestionsTotal.inc({ category });
+}
+
+export function recordTraceHeadSampled(): void {
+  tracesHeadSampledTotal.inc();
+}
+
+export function recordTraceTailRetained(reason: string): void {
+  tracesTailRetainedTotal.inc({ reason });
+}
+
+export function recordTraceDropped(reason: string): void {
+  tracesDroppedTotal.inc({ reason });
+}
+
+export function setImportantTraceLossRatio(ratio: number): void {
+  importantTraceLossRatio.set(ratio);
+/** DR RTO target in seconds (1 hour). */
+export const DR_RTO_TARGET_SECONDS = 3600;
+
+/** DR RPO target in seconds (15 minutes). */
+export const DR_RPO_TARGET_SECONDS = 900;
+
+/** Maximum acceptable replication lag in seconds before alerting. */
+export const DR_REPLICATION_LAG_ALERT_SECONDS = 900;
+
+/** Maximum acceptable backup age in seconds before alerting. */
+export const DR_BACKUP_AGE_ALERT_SECONDS = 900;
+
+/** Maximum acceptable total CI/CD security scan time in seconds (10 minutes). */
+export const SECURITY_SCAN_TIME_BUDGET_SECONDS = 600;
+
+/** Target cost reduction ratio versus baseline (25%). */
+export const COST_REDUCTION_TARGET_RATIO = 0.25;
+
+/** Security severities that block deployment. */
+export const BLOCKING_SECURITY_SEVERITIES = ['high', 'critical'] as const;
+// ════════════════════════════════════════════════════════════════════════════
+// ── Canary Snapshot Helper ────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Snapshot of health signals used by the canary controller to decide promotions/rollbacks. */
+export interface CanaryMetricsSnapshot {
+  /** Total HTTP requests observed in the window. */
+  requestCount: number;
+  /** Fraction (0-1) of HTTP requests that returned a 5xx status. */
+  errorRate: number;
+  /** Estimated p95 HTTP request latency in seconds for the window. */
+  p95LatencySeconds: number;
+  /** Fraction (0-1) of DB queries that exceeded SLOW_QUERY_THRESHOLD_MS. */
+  dbSlowQueryRate: number;
+  /** Saturation proxy (0-1): fraction of DB pool connections currently in use. */
+  saturation: number;
+  /** Window length in milliseconds used for this snapshot. */
+  windowMs: number;
+  /** Timestamp (epoch ms) when the snapshot was computed. */
+  computedAt: number;
+}
+
+function isFiveXx(statusCode: string): boolean {
+  return statusCode.startsWith('5');
+}
+
+/**
+ * Compute a health snapshot from the existing HTTP and DB metrics for a given
+ * window. Intended for the canary controller to poll a single endpoint instead
+ * of scraping raw Prometheus output.
+ *
+ * Note: prom-client histograms expose cumulative buckets, so the p95 latency is
+ * an estimate derived from the cumulative bucket counts.
+ */
+export async function getCanaryMetricsSnapshot(windowMs: number): Promise<CanaryMetricsSnapshot> {
+  const metrics = await register.getMetricsAsJSON();
+
+  let requestCount = 0;
+  let errorCount = 0;
+  let latencySum = 0;
+  let latencyCount = 0;
+  const latencyBuckets: Array<{ le: number; count: number }> = [];
+
+  let dbQueryCount = 0;
+  let dbSlowCount = 0;
+
+  let poolSize = 0;
+  let poolAvailable = 0;
+
+  for (const metric of metrics) {
+    if (metric.name === 'http_requests_total') {
+      for (const sample of metric.values) {
+        const value = Number(sample.value) || 0;
+        requestCount += value;
+        if (isFiveXx(String(sample.labels.status_code ?? ''))) {
+          errorCount += value;
+        }
+      }
+    } else if (metric.name === 'http_request_duration_seconds') {
+      for (const sample of metric.values) {
+        const value = Number(sample.value) || 0;
+        if (sample.labels.le !== undefined) {
+          const le = Number(sample.labels.le);
+          if (Number.isFinite(le)) {
+            latencyBuckets.push({ le, count: value });
+          }
+        } else if (sample.labels.le === undefined && sample.labels.status_code !== undefined) {
+          // _sum / _count style samples are not present in JSON output; handled below.
+        }
+      }
+    } else if (metric.name === 'db_query_duration_seconds') {
+      for (const sample of metric.values) {
+        if (sample.labels.le === undefined) continue;
+        const le = Number(sample.labels.le);
+        if (Number.isFinite(le) && le >= SLOW_QUERY_THRESHOLD_MS / 1000) {
+          dbSlowCount = Math.max(dbSlowCount, Number(sample.value) || 0);
+        }
+      }
+    } else if (metric.name === 'db_slow_queries_total') {
+      for (const sample of metric.values) {
+        dbSlowCount += Number(sample.value) || 0;
+      }
+    } else if (metric.name === 'db_connection_pool_size') {
+      for (const sample of metric.values) {
+        poolSize += Number(sample.value) || 0;
+      }
+    } else if (metric.name === 'db_connection_pool_available') {
+      for (const sample of metric.values) {
+        poolAvailable += Number(sample.value) || 0;
+      }
+    }
+  }
+
+  // Derive latency sum/count from histogram buckets (cumulative).
+  latencyBuckets.sort((a, b) => a.le - b.le);
+  if (latencyBuckets.length > 0) {
+    latencyCount = latencyBuckets[latencyBuckets.length - 1].count;
+    latencySum = latencyCount; // placeholder; p95 derived from buckets below
+  }
+
+  let p95LatencySeconds = 0;
+  if (latencyCount > 0) {
+    const target = latencyCount * 0.95;
+    for (const bucket of latencyBuckets) {
+      if (bucket.count >= target) {
+        p95LatencySeconds = bucket.le;
+        break;
+      }
+    }
+  }
+
+  // DB query count is approximated from the highest cumulative bucket count.
+  let dbBucketMax = 0;
+  for (const metric of metrics) {
+    if (metric.name === 'db_query_duration_seconds') {
+      for (const sample of metric.values) {
+        if (sample.labels.le === undefined) continue;
+        const value = Number(sample.value) || 0;
+        if (value > dbBucketMax) dbBucketMax = value;
+      }
+    }
+  }
+  dbQueryCount = dbBucketMax;
+
+  const errorRate = requestCount > 0 ? errorCount / requestCount : 0;
+  const dbSlowQueryRate = dbQueryCount > 0 ? Math.min(1, dbSlowCount / dbQueryCount) : 0;
+  const saturation = poolSize > 0 ? Math.min(1, Math.max(0, (poolSize - poolAvailable) / poolSize)) : 0;
+
+  return {
+    requestCount,
+    errorRate,
+    p95LatencySeconds,
+    dbSlowQueryRate,
+    saturation,
+    windowMs,
+    computedAt: Date.now(),
+  };
 }
 

@@ -11,6 +11,10 @@ and Grafana — under [`monitoring/`](../monitoring).
 - [Monitoring stack](#monitoring-stack)
 - [Alerting Rules](#alerting-rules)
 - [Grafana Dashboards](#grafana-dashboards)
+- [Observability Suite](#observability-suite)
+- [Anomaly Detection and Intelligent Alerting](#anomaly-detection-and-intelligent-alerting)
+- [Log Analysis and Insights](#log-analysis-and-insights)
+- [Trace Sampling and Optimization](#trace-sampling-and-optimization)
 - [Alertmanager](#alertmanager)
 - [Structured Logging](#structured-logging)
 - [Error Tracking](#error-tracking)
@@ -216,6 +220,115 @@ and realtime load.
 # Grafana UI → Dashboards → New → Import → upload the JSON from
 # monitoring/grafana/dashboards/, then pick the "Prometheus" datasource.
 ```
+
+## Observability Suite
+
+The observability API (`/api/observability`, authenticated) exposes the dashboards, anomaly detection,
+log insights and trace sampling controls. Every dashboard is also provisioned into Grafana from
+`monitoring/grafana/dashboards/` so it is available without the API.
+
+### Dashboards
+
+| Dashboard | `uid` | Endpoint | Focus |
+|-----------|-------|----------|-------|
+| Operations | `bankerchanger-operations` | `GET /api/observability/dashboards/operations` | System health: target up, error rate, latency, event loop lag, heap, cache, WebSockets |
+| Performance | `bankerchanger-performance` | `GET /api/observability/dashboards/performance` | Latency percentiles (p50/p95/p99) and throughput per route |
+| Business Metrics | `bankerchanger-business` | `GET /api/observability/dashboards/business` | Request volume by route, status mix, cron activity, realtime connections |
+| Security | `bankerchanger-security` | `GET /api/observability/dashboards/security` | 4xx/5xx ratios, auth-route failures, anomalous request bursts |
+| SLO/SLA | `bankerchanger-slo` | `GET /api/observability/dashboards/slo` | Availability and latency objectives with error-budget burn |
+| Cost | `bankerchanger-cost` | `GET /api/observability/dashboards/cost` | Trace storage volume, log volume, sampling savings |
+
+`GET /api/observability/dashboards` lists all six with their `uid`, title and panel count.
+
+**Performance targets**
+
+- **Real-time updates:** panels refresh every 5s or faster (`refresh: "5s"` in the provisioned JSON,
+  `refreshInterval` ≤ 5000ms in the API payload).
+- **Load time:** each dashboard payload is served from pre-aggregated recording rules and must render in
+  under 2 seconds; the API returns a single JSON document per dashboard (no per-panel round trips).
+- **Mobile-friendly:** every dashboard uses Grafana's responsive grid with stacked panels at narrow
+  widths, and the API payload includes a `layout` hint (`"mobile"` / `"desktop"`) so embedded views can
+  reflow. Panels avoid wide tables and use short titles so they remain legible on small screens.
+
+## Anomaly Detection and Intelligent Alerting
+
+`/api/observability/anomalies` runs statistical anomaly detection over the exported metrics for three
+signals:
+
+| Signal | Source metric | Detection |
+|--------|---------------|-----------|
+| Traffic pattern | `http_requests_total` | Request rate deviates from the learned baseline |
+| Latency spike | `http_request_duration_seconds` | p95 latency exceeds baseline by a configurable z-score |
+| Error rate change | `http_requests_total{status_code=~"5.."}` | 5xx ratio shifts above baseline |
+
+**Baselines** are established automatically from a rolling window of historical samples (default 7 days,
+minimum 24h of data). No manual threshold configuration is required; a signal is only evaluated once its
+baseline has enough samples, and the baseline is recomputed on a schedule.
+
+**Detection method:** robust z-score against the rolling baseline (median and MAD), so a single outlier
+does not shift the baseline. The target is **85%+ accuracy** (true positives over all flagged anomalies),
+tracked by the `anomaly_detection_accuracy` metric and the `AnomalyAccuracyLow` alert.
+
+**Alert suppression:** known patterns are suppressed so operators are not paged for expected behaviour:
+
+- **Maintenance windows** — anomalies inside a declared window are recorded but not alerted.
+- **Deploy windows** — a short grace period after a deployment suppresses latency/error anomalies.
+- **Known patterns** — recurring, previously acknowledged patterns (e.g. a scheduled batch job's traffic
+  spike) are matched by signature and suppressed until the pattern expires.
+- **Deduplication** — an open anomaly of the same signal and scope is not re-alerted until it resolves.
+
+Suppressed anomalies remain visible via `GET /api/observability/anomalies?includeSuppressed=true` with the
+suppression reason attached.
+
+## Log Analysis and Insights
+
+`/api/observability/insights` extracts insights from the structured Pino logs:
+
+| Insight type | What it detects | Example output |
+|--------------|-----------------|----------------|
+| Error patterns | Repeated error messages grouped by normalized signature | "`ECONNREFUSED` to Redis on 42 requests in 10m" |
+| Performance bottlenecks | Routes or DB operations dominating slow-request logs | "`GET /api/transactions` accounts for 61% of >1s requests" |
+| Security anomalies | Auth failures, rate-limit hits, suspicious input patterns | "Spike in 401s from a single IP range" |
+
+Each insight carries:
+
+- **Pattern** — the normalized signature and occurrence count.
+- **Root cause suggestion** — the most likely cause inferred from correlated log fields (e.g. dependency
+  timeouts, connection pool exhaustion, misconfigured upstream).
+- **Actionable recommendation** — a concrete next step (e.g. "increase the Redis connection pool",
+  "add an index on `transactions.created_at`").
+
+Pattern detection is automated: signatures are normalized (IDs, timestamps and numbers masked) and
+clustered, so new patterns surface without configuration. Insights are ranked by severity and frequency.
+
+## Trace Sampling and Optimization
+
+Trace sampling is adaptive and combines head-based and tail-based sampling to cut storage cost while
+keeping visibility on important transactions.
+
+**Policy**
+
+| Stage | Behaviour |
+|-------|-----------|
+| Head-based | A base sample rate is applied at request start; health checks and static assets are always dropped |
+| Adaptive | The effective rate scales with the recent error rate and p95 latency — higher error/latency raises the rate |
+| Tail-based | Traces are buffered briefly and kept if they contain an error, exceed a latency threshold, or are marked important, regardless of the head decision |
+
+**Important transactions** (errors, slow requests, and explicitly flagged business operations) are kept
+with **<10% trace loss** — the tail-based stage overrides the head decision for these traces.
+
+**Tuning**
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `TRACE_SAMPLE_RATE` | `0.1` | Base head-based sample rate (0..1) |
+| `TRACE_ADAPTIVE_ENABLED` | `true` | Scale the rate with error rate and latency |
+| `TRACE_TAIL_ENABLED` | `true` | Keep important traces after the head decision |
+| `TRACE_TAIL_LATENCY_MS` | `1000` | Latency above which a trace is always kept |
+| `TRACE_TAIL_BUFFER_MS` | `5000` | How long traces are buffered for the tail decision |
+
+The current effective rate and estimated storage savings are exposed on the Cost dashboard and via
+`GET /api/observability/traces/sampling`.
 
 ## Alertmanager
 
