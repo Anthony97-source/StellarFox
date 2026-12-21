@@ -17,6 +17,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { getConnectionPoolMonitor } from '../services/connectionPoolMonitor.service';
+import { getPoolDiagnosticsService } from '../services/poolDiagnostics.service';
 
 const router = Router();
 
@@ -27,6 +28,10 @@ function sendError(res: Response, status: number, message: string): void {
 
 function getMonitor() {
   return getConnectionPoolMonitor();
+}
+
+function getDiagnostics() {
+  return getPoolDiagnosticsService();
 }
 
 // ── GET /api/pool/health ──────────────────────────────────���───────────────────
@@ -220,6 +225,166 @@ router.put('/thresholds', (req: Request, res: Response) => {
     }
     logger.error({ err }, 'Pool thresholds PUT error');
     sendError(res, 500, 'Failed to update thresholds');
+  }
+});
+
+// ── GET /api/pool/diagnostics ─────────────────────────────────────────────────
+
+const diagnosticsQuerySchema = z.object({
+  leakThresholdMs: z.coerce.number().int().min(1000).max(24 * 60 * 60 * 1000).optional(),
+  idleSampleSize: z.coerce.number().int().min(1).max(1000).default(100),
+  queueSampleSize: z.coerce.number().int().min(1).max(1000).default(100),
+});
+
+/**
+ * @openapi
+ * /api/pool/diagnostics:
+ *   get:
+ *     summary: Aggregated pool diagnostics (leaks, idle stats, queue stats, exhaustion prediction)
+ *     tags: [Pool Monitoring]
+ *     parameters:
+ *       - in: query
+ *         name: leakThresholdMs
+ *         schema:
+ *           type: integer
+ *           minimum: 1000
+ *         description: Override the connection hold-time threshold used for leak detection
+ *       - in: query
+ *         name: idleSampleSize
+ *         schema:
+ *           type: integer
+ *           default: 100
+ *       - in: query
+ *         name: queueSampleSize
+ *         schema:
+ *           type: integer
+ *           default: 100
+ *     responses:
+ *       200:
+ *         description: Diagnostics report
+ *       503:
+ *         description: Pool is in a critical state
+ */
+router.get('/diagnostics', (req: Request, res: Response) => {
+  try {
+    const { leakThresholdMs, idleSampleSize, queueSampleSize } = diagnosticsQuerySchema.parse(req.query);
+    const diagnostics = getDiagnostics();
+    const report = diagnostics.getDiagnostics({
+      leakThresholdMs,
+      idleSampleSize,
+      queueSampleSize,
+    });
+    const summary = getMonitor().healthSummary();
+    const httpStatus = summary.status === 'critical' || report.exhaustion?.severity === 'critical' ? 503 : 200;
+    res.status(httpStatus).json({ success: true, ...report });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      return sendError(res, 400, `Invalid query parameters: ${err.errors.map((e) => e.message).join(', ')}`);
+    }
+    logger.error({ err }, 'Pool diagnostics endpoint error');
+    sendError(res, 500, 'Failed to retrieve pool diagnostics');
+  }
+});
+
+// ── GET /api/pool/leaks ───────────────────────────────────────────────────────
+
+const leaksQuerySchema = z.object({
+  thresholdMs: z.coerce.number().int().min(1000).max(24 * 60 * 60 * 1000).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  includeStackTraces: z.coerce.boolean().default(true),
+});
+
+/**
+ * @openapi
+ * /api/pool/leaks:
+ *   get:
+ *     summary: Connections held beyond the leak threshold, with acquisition stack traces
+ *     tags: [Pool Monitoring]
+ *     parameters:
+ *       - in: query
+ *         name: thresholdMs
+ *         schema:
+ *           type: integer
+ *           minimum: 1000
+ *         description: Hold-time threshold in milliseconds (defaults to configured leak threshold)
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 100
+ *       - in: query
+ *         name: includeStackTraces
+ *         schema:
+ *           type: boolean
+ *           default: true
+ *     responses:
+ *       200:
+ *         description: Leak candidates
+ *       503:
+ *         description: Pool is in a critical state
+ */
+router.get('/leaks', (req: Request, res: Response) => {
+  try {
+    const { thresholdMs, limit, includeStackTraces } = leaksQuerySchema.parse(req.query);
+    const leaks = getDiagnostics().detectLeaks({ thresholdMs, limit, includeStackTraces });
+    const summary = getMonitor().healthSummary();
+    const httpStatus = summary.status === 'critical' || leaks.severity === 'critical' ? 503 : 200;
+    res.status(httpStatus).json({ success: true, ...leaks });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      return sendError(res, 400, `Invalid query parameters: ${err.errors.map((e) => e.message).join(', ')}`);
+    }
+    logger.error({ err }, 'Pool leaks endpoint error');
+    sendError(res, 500, 'Failed to retrieve connection leak candidates');
+  }
+});
+
+// ── GET /api/pool/exhaustion ──────────────────────────────────────────────────
+
+const exhaustionQuerySchema = z.object({
+  windowMs: z.coerce.number().int().min(1000).max(60 * 60 * 1000).optional(),
+  horizonMs: z.coerce.number().int().min(60 * 1000).max(24 * 60 * 60 * 1000).default(15 * 60 * 1000),
+});
+
+/**
+ * @openapi
+ * /api/pool/exhaustion:
+ *   get:
+ *     summary: Predicted time-to-exhaustion with confidence
+ *     tags: [Pool Monitoring]
+ *     parameters:
+ *       - in: query
+ *         name: windowMs
+ *         schema:
+ *           type: integer
+ *           minimum: 1000
+ *         description: Lookback window used for trend estimation
+ *       - in: query
+ *         name: horizonMs
+ *         schema:
+ *           type: integer
+ *           default: 900000
+ *         description: Prediction horizon in milliseconds (default 15 minutes)
+ *     responses:
+ *       200:
+ *         description: Exhaustion prediction
+ *       503:
+ *         description: Pool is in a critical state or exhaustion is imminent
+ */
+router.get('/exhaustion', (req: Request, res: Response) => {
+  try {
+    const { windowMs, horizonMs } = exhaustionQuerySchema.parse(req.query);
+    const prediction = getDiagnostics().predictExhaustion({ windowMs, horizonMs });
+    const summary = getMonitor().healthSummary();
+    const httpStatus =
+      summary.status === 'critical' || prediction.severity === 'critical' || prediction.exhausted ? 503 : 200;
+    res.status(httpStatus).json({ success: true, ...prediction });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      return sendError(res, 400, `Invalid query parameters: ${err.errors.map((e) => e.message).join(', ')}`);
+    }
+    logger.error({ err }, 'Pool exhaustion endpoint error');
+    sendError(res, 500, 'Failed to predict pool exhaustion');
   }
 });
 

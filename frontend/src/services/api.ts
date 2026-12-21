@@ -108,6 +108,9 @@ export interface MarketFilters {
   category?: MarketCategoryFilter;
   weight_class?: string;
   search?: string;
+  fighter?: string;
+  dateFrom?: string;
+  dateTo?: string;
   sort?: 'date_asc' | 'date_desc' | 'pool_desc';
 }
 
@@ -137,6 +140,9 @@ export async function fetchMarkets(
   if (filters?.category) params.set('category', filters.category);
   if (filters?.weight_class) params.set('weight_class', filters.weight_class);
   if (filters?.search) params.set('search', filters.search);
+  if (filters?.fighter) params.set('fighter', filters.fighter);
+  if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) params.set('dateTo', filters.dateTo);
   if (filters?.sort) params.set('sort', filters.sort);
   if (pagination?.page) params.set('page', pagination.page.toString());
   if (pagination?.limit) params.set('limit', pagination.limit.toString());
@@ -340,6 +346,7 @@ export async function checkWatchlistStatus(
 /**
  * Calls POST /api/feedback.
  * Submits user feedback. Auth is optional — anonymous submissions are accepted.
+ * Auth is optional — pass a token for logged-in users.
  */
 export async function submitFeedback(
   input: {
@@ -374,6 +381,11 @@ export async function submitFeedback(
   }
   const data = await res.json() as { success: boolean; data: { id: number } };
   return data.data;
+  const res = await apiFetch<{ success: boolean; data: { id: number } }>(
+    '/api/feedback',
+    { method: 'POST', body: input, token },
+  );
+  return res.data;
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +395,7 @@ export async function submitFeedback(
 /**
  * Calls POST /api/bug-reports.
  * Submits a bug report. Auth is optional — anonymous submissions are accepted.
+ * Auth is optional — pass a token for logged-in users.
  */
 export async function submitBugReport(
   input: {
@@ -422,6 +435,11 @@ export async function submitBugReport(
   }
   const data = await res.json() as { success: boolean; data: { id: number } };
   return data.data;
+  const res = await apiFetch<{ success: boolean; data: { id: number } }>(
+    '/api/bug-reports',
+    { method: 'POST', body: input, token },
+  );
+  return res.data;
 }
 
 // ---------------------------------------------------------------------------

@@ -14,6 +14,8 @@ import {
 import { withDistributedLock } from '../utils/distributedLock';
 import { runLogAnalysis } from '../services/logAnalysis.service';
 import { refreshBaselines, detectAnomalies } from '../services/anomalyDetection.service';
+import { processDueErasureRequests, enforceRetentionPolicies } from '../services/gdpr.service';
+import { gdprErasureProcessedTotal, gdprRetentionEnforcedTotal } from '../utils/metrics';
 
 export function startCleanupCron(): void {
   if (process.env.CLEANUP_CRON_DISABLED === 'true') {
@@ -110,5 +112,35 @@ export function startCleanupCron(): void {
 
   logger.info(
     'Cleanup cron jobs scheduled (sessions/tokens: hourly, notifications: daily, distributions/blockchain-events: weekly/daily, log-analysis: 15m, anomaly-detection: 5m, observability-prune: daily)',
+  // Daily at 05:00 — process due GDPR erasure requests (30-day SLA)
+  // Lock TTL: 2 hours (longer than daily interval margin)
+  const processErasureRequestsWithLock = withDistributedLock('processErasureRequests', 2 * 60 * 60, async () => {
+    const result = await processDueErasureRequests();
+    gdprErasureProcessedTotal.inc({ status: 'completed' }, result.completed);
+    gdprErasureProcessedTotal.inc({ status: 'failed' }, result.failed);
+    logger.info(
+      { completed: result.completed, failed: result.failed, overdue: result.overdue },
+      'processErasureRequests: completed',
+    );
+  });
+
+  cron.schedule('0 5 * * *', processErasureRequestsWithLock);
+
+  // Daily at 05:30 — enforce configured GDPR retention policies
+  // Lock TTL: 2 hours (longer than daily interval margin)
+  const enforceRetentionPoliciesWithLock = withDistributedLock('enforceRetentionPolicies', 2 * 60 * 60, async () => {
+    const result = await enforceRetentionPolicies();
+    gdprRetentionEnforcedTotal.inc({ status: 'purged' }, result.purged);
+    gdprRetentionEnforcedTotal.inc({ status: 'anonymized' }, result.anonymized);
+    logger.info(
+      { purged: result.purged, anonymized: result.anonymized, policies: result.policies },
+      'enforceRetentionPolicies: completed',
+    );
+  });
+
+  cron.schedule('30 5 * * *', enforceRetentionPoliciesWithLock);
+
+  logger.info(
+    'Cleanup cron jobs scheduled (sessions/tokens: hourly, notifications: daily, distributions/blockchain-events: weekly/daily, gdpr-erasure/retention: daily)',
   );
 }
