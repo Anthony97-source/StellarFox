@@ -1,0 +1,229 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-primary-config
+  namespace: default
+data:
+  postgresql.conf: |
+    wal_level = logical
+    max_wal_senders = 10
+    max_replication_slots = 10
+    wal_keep_size = 1GB
+    synchronous_commit = remote_apply
+    synchronous_standby_names = 'standby1,standby2'
+    archive_mode = on
+    archive_command = '/usr/local/bin/archive-wal.sh %p %f'
+    archive_timeout = 300
+    max_connections = 200
+    shared_buffers = 256MB
+    effective_cache_size = 1GB
+    maintenance_work_mem = 64MB
+    work_mem = 16MB
+    wal_buffers = 16MB
+    checkpoint_timeout = 15min
+    checkpoint_completion_target = 0.9
+    max_wal_size = 2GB
+    min_wal_size = 1GB
+    ssl = on
+    ssl_cert_file = '/etc/postgresql/server.crt'
+    ssl_key_file = '/etc/postgresql/server.key'
+    log_replication_commands = on
+    log_connections = on
+  
+  pg_hba.conf: |
+    local   all             postgres                                trust
+    host    replication     replicator      0.0.0.0/0              md5 clientcert=1
+    host    replication     replicator      ::/0                   md5 clientcert=1
+    host    bankerchanger   all             0.0.0.0/0              md5 clientcert=1
+    host    bankerchanger   all             127.0.0.1/32           md5
+    host    all             all             0.0.0.0/0              md5
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-credentials
+  namespace: default
+type: Opaque
+stringData:
+  POSTGRES_USER: bankerchanger
+  POSTGRES_PASSWORD: "secure_password_change_me"
+  REPLICATOR_PASSWORD: "replicator_password_change_me"
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-primary-pvc
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: fast-ssd
+  resources:
+    requests:
+      storage: 50Gi
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-primary
+  namespace: default
+  labels:
+    app: postgres
+    tier: primary
+spec:
+  serviceName: postgres-primary
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+      tier: primary
+  template:
+    metadata:
+      labels:
+        app: postgres
+        tier: primary
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '5432'
+    spec:
+      terminationGracePeriodSeconds: 300
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: workload
+                    operator: In
+                    values:
+                      - database
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: bankerchanger
+            - name: POSTGRES_INITDB_ARGS
+              value: >
+                -c max_wal_senders=10
+                -c max_replication_slots=10
+                -c wal_level=logical
+                -c wal_keep_size=1GB
+                -c synchronous_commit=remote_apply
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-config
+              mountPath: /etc/postgresql
+            - name: init-scripts
+              mountPath: /docker-entrypoint-initdb.d
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U $POSTGRES_USER
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U $POSTGRES_USER && psql -U $POSTGRES_USER -d $POSTGRES_DB -c "SELECT 1"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U $POSTGRES_USER
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 2000m
+              memory: 2Gi
+      volumes:
+        - name: postgres-config
+          configMap:
+            name: postgres-primary-config
+            defaultMode: 0644
+        - name: init-scripts
+          emptyDir: {}
+
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: fast-ssd
+        resources:
+          requests:
+            storage: 50Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-primary
+  namespace: default
+  labels:
+    app: postgres
+    tier: primary
+spec:
+  type: ClusterIP
+  clusterIP: None  # Headless service for StatefulSet
+  selector:
+    app: postgres
+    tier: primary
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-primary-service
+  namespace: default
+  labels:
+    app: postgres
+    tier: primary
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+    tier: primary
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+  sessionAffinity: None

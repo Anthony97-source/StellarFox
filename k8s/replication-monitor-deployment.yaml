@@ -1,0 +1,247 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: replication-monitor-config
+  namespace: default
+data:
+  monitor-script.js: |
+    const { ReplicationMonitorService } = require('./replication-monitor');
+    
+    const config = {
+      primaryHost: process.env.PRIMARY_HOST || 'postgres-primary-service',
+      primaryPort: parseInt(process.env.PRIMARY_PORT || '5432'),
+      standbyHosts: [
+        {
+          id: 'standby1',
+          host: process.env.STANDBY1_HOST || 'postgres-standby1',
+          port: parseInt(process.env.STANDBY1_PORT || '5432'),
+        },
+        {
+          id: 'standby2',
+          host: process.env.STANDBY2_HOST || 'postgres-standby2',
+          port: parseInt(process.env.STANDBY2_PORT || '5432'),
+        },
+      ],
+      dbUser: process.env.DB_USER || 'bankerchanger',
+      dbPassword: process.env.DB_PASSWORD,
+      replicatorUser: 'replicator',
+      replicatorPassword: process.env.REPLICATOR_PASSWORD,
+      lagThresholdSeconds: parseInt(process.env.LAG_THRESHOLD_SECONDS || '1'),
+      lagThresholdBytes: parseInt(process.env.LAG_THRESHOLD_BYTES || '1048576'),
+      failoverEnabled: process.env.FAILOVER_ENABLED === 'true',
+      checkIntervalSeconds: parseInt(process.env.CHECK_INTERVAL_SECONDS || '30'),
+      failoverTimeoutSeconds: parseInt(process.env.FAILOVER_TIMEOUT_SECONDS || '300'),
+      metricsPort: 9090,
+    };
+    
+    main();
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: replication-monitor
+  namespace: default
+  labels:
+    app: replication-monitor
+    tier: monitoring
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: replication-monitor
+  template:
+    metadata:
+      labels:
+        app: replication-monitor
+        tier: monitoring
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
+        prometheus.io/path: '/metrics'
+    spec:
+      serviceAccountName: replication-monitor
+      terminationGracePeriodSeconds: 30
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - postgres
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: monitor
+          image: replication-monitor:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: PRIMARY_HOST
+              value: postgres-primary-service.default.svc.cluster.local
+            - name: PRIMARY_PORT
+              value: '5432'
+            - name: STANDBY1_HOST
+              value: postgres-standby1.default.svc.cluster.local
+            - name: STANDBY1_PORT
+              value: '5432'
+            - name: STANDBY2_HOST
+              value: postgres-standby2.default.svc.cluster.local
+            - name: STANDBY2_PORT
+              value: '5432'
+            - name: DB_USER
+              value: bankerchanger
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_PASSWORD
+            - name: REPLICATOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: REPLICATOR_PASSWORD
+            - name: LAG_THRESHOLD_SECONDS
+              value: '1'
+            - name: LAG_THRESHOLD_BYTES
+              value: '1048576'
+            - name: FAILOVER_ENABLED
+              value: 'true'
+            - name: CHECK_INTERVAL_SECONDS
+              value: '30'
+            - name: FAILOVER_TIMEOUT_SECONDS
+              value: '300'
+            - name: LOG_LEVEL
+              value: info
+            - name: NODE_ENV
+              value: production
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+              scheme: HTTP
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+              scheme: HTTP
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 2
+          startupProbe:
+            httpGet:
+              path: /health
+              port: metrics
+              scheme: HTTP
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: logs
+              mountPath: /var/log/replication-monitor
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: replication-monitor
+  namespace: default
+  labels:
+    app: replication-monitor
+spec:
+  type: ClusterIP
+  selector:
+    app: replication-monitor
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: replication-monitor
+  namespace: default
+  labels:
+    app: replication-monitor
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: replication-monitor
+  namespace: default
+rules:
+  - apiGroups: ['']
+    resources: ['pods']
+    verbs: ['get', 'list', 'watch']
+  - apiGroups: ['']
+    resources: ['pods/log']
+    verbs: ['get']
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: replication-monitor
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: replication-monitor
+subjects:
+  - kind: ServiceAccount
+    name: replication-monitor
+    namespace: default
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: replication-monitor
+  namespace: default
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: replication-monitor

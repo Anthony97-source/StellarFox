@@ -1,0 +1,25 @@
+FROM node:18-alpine
+
+WORKDIR /app
+
+# Install PostgreSQL client utilities and Python for monitoring scripts
+RUN apk add --no-cache \
+    postgresql-client \
+    python3 \
+    py3-pip \
+    curl
+
+# Copy monitoring service
+COPY backend/src/services/databaseReplication.service.ts /app/services/
+COPY backend/src/services/replication-monitor.ts /app/services/
+COPY deployment/scripts/replication-monitor.js /app/
+
+# Install npm dependencies
+RUN npm init -y && \
+    npm install pg pino pino-pretty prometheus-client
+
+# Default health check port
+EXPOSE 9090
+
+# Start monitoring service
+CMD ["node", "/app/replication-monitor.js"]
