@@ -84,6 +84,26 @@ const envSchema = z.object({
   // disabling the matching node-cron jobs would run them twice. See queue/README.md
   // for the migration path.
   JOB_QUEUE_SCHEDULER_ENABLED: z.coerce.boolean().default(false),
+
+  // ── Deployment (blue-green & canary) ────────────────────────────────────────
+  // Which slot this instance occupies in a blue-green pair. Defaults to 'blue'
+  // so existing single-environment deployments keep validating unchanged.
+  DEPLOYMENT_ENV: z.enum(['blue', 'green']).default('blue'),
+  // Version identifier reported by health checks and used for traffic switching.
+  DEPLOYMENT_VERSION: z.string().min(1).default('0.0.0'),
+  // Canary traffic shifting: when enabled, a fraction of traffic is routed to the
+  // canary slot and gradually increased (5% -> 25% -> 50% -> 100%).
+  CANARY_ENABLED: z.coerce.boolean().default(false),
+  // Current canary traffic weight as a percentage (0-100).
+  CANARY_WEIGHT: z.coerce.number().min(0).max(100).default(0),
+  // Error rate (percentage) above which the canary is automatically rolled back.
+  CANARY_ERROR_THRESHOLD: z.coerce.number().min(0).max(100).default(5),
+  // Latency (ms) above which the canary is considered unhealthy and rolled back.
+  CANARY_LATENCY_THRESHOLD_MS: z.coerce.number().int().positive().default(1000),
+  // Error budget used for canary promotion decisions: total allowed errors and the
+  // rolling window (hours) over which they are counted.
+  ERROR_BUDGET_TOTAL: z.coerce.number().int().min(0).default(100),
+  ERROR_BUDGET_WINDOW_HOURS: z.coerce.number().int().positive().default(24),
 });
 
 export type Env = z.infer<typeof envSchema>;
