@@ -1181,6 +1181,97 @@ export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
 export type NewWebhookDelivery = typeof webhookDeliveries.$inferInsert;
 
 // ---------------------------------------------------------------------------
+// Database performance benchmarking & storage optimization
+// ---------------------------------------------------------------------------
+
+/** A single benchmarking run (one per deployment / scheduled execution). */
+export const dbBenchmarkRuns = pgTable(
+  'db_benchmark_runs',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    run_id: text('run_id').notNull().unique(),
+    git_sha: text('git_sha'),
+    environment: text('environment').notNull().default('development'),
+    started_at: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    completed_at: timestamp('completed_at', { withTimezone: true }),
+    status: text('status').notNull().default('running'), // 'running' | 'completed' | 'failed'
+    metadata: jsonb('metadata').default('{}'),
+  },
+  (table) => ({
+    run_id_idx: uniqueIndex('db_benchmark_runs_run_id_idx').on(table.run_id),
+    status_idx: index('db_benchmark_runs_status_idx').on(table.status),
+    started_at_idx: index('db_benchmark_runs_started_at_idx').on(table.started_at),
+  }),
+);
+
+/** Individual benchmark measurements belonging to a run. */
+export const dbBenchmarkResults = pgTable(
+  'db_benchmark_results',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    run_id: text('run_id')
+      .notNull()
+      .references(() => dbBenchmarkRuns.run_id, { onDelete: 'cascade' }),
+    benchmark_name: text('benchmark_name').notNull(),
+    category: text('category').notNull(), // 'query' | 'index' | 'schema'
+    query_hash: text('query_hash'),
+    latency_ms: numeric('latency_ms').notNull(),
+    p50_ms: numeric('p50_ms'),
+    p95_ms: numeric('p95_ms'),
+    p99_ms: numeric('p99_ms'),
+    rows_returned: integer('rows_returned'),
+    plan_summary: jsonb('plan_summary'),
+    baseline_latency_ms: numeric('baseline_latency_ms'),
+    regression_pct: numeric('regression_pct'),
+    is_regression: boolean('is_regression').notNull().default(false),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    benchmark_created_idx: index('db_benchmark_results_benchmark_created_idx').on(
+      table.benchmark_name,
+      table.created_at,
+    ),
+    run_id_idx: index('db_benchmark_results_run_id_idx').on(table.run_id),
+    category_idx: index('db_benchmark_results_category_idx').on(table.category),
+  }),
+);
+
+/** Point-in-time storage statistics per table for trend / capacity planning. */
+export const dbStorageSnapshots = pgTable(
+  'db_storage_snapshots',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    captured_at: timestamp('captured_at', { withTimezone: true }).notNull().defaultNow(),
+    table_name: text('table_name').notNull(),
+    total_bytes: numeric('total_bytes').notNull().default('0'),
+    table_bytes: numeric('table_bytes').notNull().default('0'),
+    index_bytes: numeric('index_bytes').notNull().default('0'),
+    toast_bytes: numeric('toast_bytes').notNull().default('0'),
+    dead_tuple_count: integer('dead_tuple_count').notNull().default(0),
+    live_tuple_count: integer('live_tuple_count').notNull().default(0),
+    dead_tuple_ratio: numeric('dead_tuple_ratio').notNull().default('0'),
+    bloat_bytes: numeric('bloat_bytes').notNull().default('0'),
+    bloat_ratio: numeric('bloat_ratio').notNull().default('0'),
+    last_vacuum: timestamp('last_vacuum', { withTimezone: true }),
+    last_autovacuum: timestamp('last_autovacuum', { withTimezone: true }),
+    last_analyze: timestamp('last_analyze', { withTimezone: true }),
+    metadata: jsonb('metadata').default('{}'),
+  },
+  (table) => ({
+    table_captured_idx: index('db_storage_snapshots_table_captured_idx').on(
+      table.table_name,
+      table.captured_at,
+    ),
+    captured_at_idx: index('db_storage_snapshots_captured_at_idx').on(table.captured_at),
+  }),
+);
+
+export type DbBenchmarkRun = typeof dbBenchmarkRuns.$inferSelect;
+export type NewDbBenchmarkRun = typeof dbBenchmarkRuns.$inferInsert;
+export type DbBenchmarkResult = typeof dbBenchmarkResults.$inferSelect;
+export type NewDbBenchmarkResult = typeof dbBenchmarkResults.$inferInsert;
+export type DbStorageSnapshot = typeof dbStorageSnapshots.$inferSelect;
+export type NewDbStorageSnapshot = typeof dbStorageSnapshots.$inferInsert;
 // Compliance: GDPR, PCI DSS, vulnerability management, secret versioning
 // ---------------------------------------------------------------------------
 
