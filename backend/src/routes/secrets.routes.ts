@@ -33,6 +33,25 @@ const deleteSecretSchema = z.object({
   secretId: z.string().min(1),
 });
 
+const rollbackSecretSchema = z.object({
+  secretId: z.string().min(1),
+  version: z.number().int().positive(),
+  reason: z.string().max(500).optional(),
+});
+
+const updateRotationSchema = z.object({
+  secretId: z.string().min(1),
+  rotationInterval: z.number().int().positive().nullable(),
+  nextRotationAt: z.string().datetime().optional(),
+});
+
+const auditQuerySchema = z.object({
+  limit: z.coerce.number().int().positive().max(500).optional(),
+  action: z.string().max(100).optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+});
+
 /**
  * @swagger
  * tags:
@@ -193,6 +212,117 @@ router.get(
 );
 
 /**
+ * GET /secrets/:secretId/versions
+ * List version metadata for a secret (admin only, without values)
+ */
+router.get(
+  '/:secretId/versions',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { secretId } = req.params;
+
+      const versions = await secretsService.listSecretVersions(secretId, userId);
+
+      res.json({ versions });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /secrets/rollback
+ * Roll a secret back to a previous version (admin only)
+ */
+router.post(
+  '/rollback',
+  requireAuth,
+  requireAdmin,
+  validateBody(rollbackSecretSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { secretId, version, reason } = req.body;
+
+      const result = await secretsService.rollbackSecret(
+        secretId,
+        version,
+        userId,
+        reason || 'manual_rollback',
+      );
+
+      logger.info('Secret rolled back', { secretId, version, userId });
+
+      res.json({
+        secretId: result.secretId,
+        version: result.version,
+        rolledBackAt: result.rolledBackAt,
+        message: 'Secret rolled back successfully',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * POST /secrets/rotation-schedule
+ * Update the rotation schedule for a secret (admin only)
+ */
+router.post(
+  '/rotation-schedule',
+  requireAuth,
+  requireAdmin,
+  validateBody(updateRotationSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+      const { secretId, rotationInterval, nextRotationAt } = req.body;
+
+      const updated = await secretsService.updateRotationSchedule(
+        secretId,
+        rotationInterval,
+        userId,
+        nextRotationAt ? new Date(nextRotationAt) : undefined,
+      );
+
+      res.json({
+        secretId: updated.id,
+        rotationInterval: updated.rotationInterval,
+        nextRotationAt: updated.nextRotationAt,
+        message: 'Rotation schedule updated successfully',
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * GET /secrets/rotation/due
+ * List secrets due for rotation (admin only)
+ */
+router.get(
+  '/rotation/due',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).userId;
+
+      const due = await secretsService.getSecretsDueForRotation(userId);
+
+      res.json({ secrets: due });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
  * GET /secrets/:secretId/audit-log
  * Get audit log for a secret (admin only)
  */
@@ -203,9 +333,50 @@ router.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { secretId } = req.params;
-      const limit = parseInt((req.query.limit as string) || '50');
+      const parsed = auditQuerySchema.parse({
+        limit: req.query.limit,
+        action: req.query.action,
+        from: req.query.from,
+        to: req.query.to,
+      });
 
-      const auditLog = await secretsService.getSecretAuditLog(secretId, Math.min(limit, 500));
+      const auditLog = await secretsService.getSecretAuditLog(secretId, {
+        limit: parsed.limit ?? 50,
+        action: parsed.action,
+        from: parsed.from ? new Date(parsed.from) : undefined,
+        to: parsed.to ? new Date(parsed.to) : undefined,
+      });
+
+      res.json({ auditLog });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * GET /secrets/audit-log
+ * Get the global secrets audit trail (admin only)
+ */
+router.get(
+  '/audit-log',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = auditQuerySchema.parse({
+        limit: req.query.limit,
+        action: req.query.action,
+        from: req.query.from,
+        to: req.query.to,
+      });
+
+      const auditLog = await secretsService.getAuditTrail({
+        limit: parsed.limit ?? 100,
+        action: parsed.action,
+        from: parsed.from ? new Date(parsed.from) : undefined,
+        to: parsed.to ? new Date(parsed.to) : undefined,
+      });
 
       res.json({ auditLog });
     } catch (error) {

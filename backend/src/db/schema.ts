@@ -1272,3 +1272,241 @@ export type DbBenchmarkResult = typeof dbBenchmarkResults.$inferSelect;
 export type NewDbBenchmarkResult = typeof dbBenchmarkResults.$inferInsert;
 export type DbStorageSnapshot = typeof dbStorageSnapshots.$inferSelect;
 export type NewDbStorageSnapshot = typeof dbStorageSnapshots.$inferInsert;
+// Compliance: GDPR, PCI DSS, vulnerability management, secret versioning
+// ---------------------------------------------------------------------------
+
+/** GDPR consent records — immutable append-only log of consent decisions. */
+export const consentRecords = pgTable(
+  'consent_records',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    purpose: text('purpose').notNull(), // 'marketing' | 'analytics' | 'essential' | 'profiling'
+    status: text('status').notNull(), // 'granted' | 'withdrawn' | 'expired'
+    lawfulBasis: text('lawful_basis').notNull().default('consent'),
+    policyVersion: text('policy_version').notNull(),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).defaultNow(),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    metadata: jsonb('metadata').default('{}'),
+  },
+  (table) => ({
+    userId_idx: index('consent_records_user_id_idx').on(table.userId),
+    purpose_idx: index('consent_records_purpose_idx').on(table.purpose),
+    status_idx: index('consent_records_status_idx').on(table.status),
+    user_purpose_idx: index('consent_records_user_purpose_idx').on(table.userId, table.purpose),
+  }),
+);
+
+/** GDPR data subject requests (access, erasure, rectification, portability). */
+export const dataSubjectRequests = pgTable(
+  'data_subject_requests',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    requestType: text('request_type').notNull(), // 'access' | 'erasure' | 'rectification' | 'portability' | 'restriction'
+    status: text('status').notNull().default('pending'), // 'pending' | 'in_progress' | 'completed' | 'rejected'
+    subjectEmail: text('subject_email'),
+    details: jsonb('details').default('{}'),
+    responsePayload: jsonb('response_payload'),
+    rejectionReason: text('rejection_reason'),
+    dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    handledBy: text('handled_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    userId_idx: index('data_subject_requests_user_id_idx').on(table.userId),
+    type_idx: index('data_subject_requests_type_idx').on(table.requestType),
+    status_idx: index('data_subject_requests_status_idx').on(table.status),
+    dueAt_idx: index('data_subject_requests_due_at_idx').on(table.dueAt),
+  }),
+);
+
+/** GDPR data processing agreements with third-party processors. */
+export const processingAgreements = pgTable(
+  'processing_agreements',
+  {
+    id: text('id').primaryKey(),
+    processorName: text('processor_name').notNull(),
+    processorContact: text('processor_contact'),
+    purpose: text('purpose').notNull(),
+    dataCategories: jsonb('data_categories').notNull().default([]),
+    subProcessors: jsonb('sub_processors').default([]),
+    transferMechanism: text('transfer_mechanism'), // 'sccs' | 'adequacy' | 'bcr'
+    signedAt: timestamp('signed_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    status: text('status').notNull().default('draft'), // 'draft' | 'active' | 'expired' | 'terminated'
+    documentUrl: text('document_url'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    processor_idx: index('processing_agreements_processor_idx').on(table.processorName),
+    status_idx: index('processing_agreements_status_idx').on(table.status),
+  }),
+);
+
+/** GDPR data protection impact assessments. */
+export const dpiaRecords = pgTable(
+  'dpia_records',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    processingActivity: text('processing_activity').notNull(),
+    riskLevel: text('risk_level').notNull().default('medium'), // 'low' | 'medium' | 'high'
+    necessityAssessment: text('necessity_assessment'),
+    mitigationMeasures: jsonb('mitigation_measures').default([]),
+    residualRisk: text('residual_risk'),
+    status: text('status').notNull().default('draft'), // 'draft' | 'approved' | 'rejected' | 'review_due'
+    reviewer: text('reviewer'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    nextReviewAt: timestamp('next_review_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    status_idx: index('dpia_records_status_idx').on(table.status),
+    nextReviewAt_idx: index('dpia_records_next_review_idx').on(table.nextReviewAt),
+  }),
+);
+
+/** GDPR personal data breach incidents and notification tracking. */
+export const breachIncidents = pgTable(
+  'breach_incidents',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    severity: text('severity').notNull(), // 'low' | 'medium' | 'high' | 'critical'
+    status: text('status').notNull().default('open'), // 'open' | 'contained' | 'resolved'
+    affectedRecords: integer('affected_records').default(0),
+    affectedDataCategories: jsonb('affected_data_categories').default([]),
+    discoveredAt: timestamp('discovered_at', { withTimezone: true }).notNull().defaultNow(),
+    containedAt: timestamp('contained_at', { withTimezone: true }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    authorityNotifiedAt: timestamp('authority_notified_at', { withTimezone: true }),
+    subjectsNotifiedAt: timestamp('subjects_notified_at', { withTimezone: true }),
+    notificationDeadline: timestamp('notification_deadline', { withTimezone: true }),
+    rootCause: text('root_cause'),
+    remediationActions: jsonb('remediation_actions').default([]),
+    reportedBy: text('reported_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    status_idx: index('breach_incidents_status_idx').on(table.status),
+    severity_idx: index('breach_incidents_severity_idx').on(table.severity),
+    discoveredAt_idx: index('breach_incidents_discovered_at_idx').on(table.discoveredAt),
+  }),
+);
+
+/**
+ * PCI DSS payment tokens — only opaque token references are stored.
+ * Full card data (PAN, CVV, expiry) is never persisted internally.
+ */
+export const paymentTokens = pgTable(
+  'payment_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    tokenReference: text('token_reference').notNull().unique(),
+    provider: text('provider').notNull(), // 'stripe' | 'adyen' | 'internal_vault'
+    cardBrand: text('card_brand'),
+    last4: text('last4'),
+    expiryMonth: integer('expiry_month'),
+    expiryYear: integer('expiry_year'),
+    fingerprint: text('fingerprint'),
+    isDefault: boolean('is_default').default(false),
+    status: text('status').notNull().default('active'), // 'active' | 'revoked' | 'expired'
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    userId_idx: index('payment_tokens_user_id_idx').on(table.userId),
+    tokenReference_idx: uniqueIndex('payment_tokens_token_reference_idx').on(table.tokenReference),
+    status_idx: index('payment_tokens_status_idx').on(table.status),
+  }),
+);
+
+/** Vulnerability findings with remediation tracking and SLA deadlines. */
+export const vulnerabilityFindings = pgTable(
+  'vulnerability_findings',
+  {
+    id: text('id').primaryKey(),
+    scanId: text('scan_id'),
+    source: text('source').notNull(), // 'sast' | 'dast' | 'sca' | 'iac' | 'container' | 'pentest'
+    severity: text('severity').notNull(), // 'critical' | 'high' | 'medium' | 'low' | 'info'
+    title: text('title').notNull(),
+    description: text('description'),
+    affectedComponent: text('affected_component').notNull(),
+    affectedVersion: text('affected_version'),
+    cveId: text('cve_id'),
+    cweId: text('cwe_id'),
+    cvssScore: numeric('cvss_score', { precision: 4, scale: 1 }),
+    remediationAdvice: text('remediation_advice'),
+    status: text('status').notNull().default('open'), // 'open' | 'in_progress' | 'remediated' | 'accepted_risk' | 'false_positive'
+    slaDueAt: timestamp('sla_due_at', { withTimezone: true }),
+    remediatedAt: timestamp('remediated_at', { withTimezone: true }),
+    remediatedBy: text('remediated_by'),
+    detectedAt: timestamp('detected_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    source_idx: index('vulnerability_findings_source_idx').on(table.source),
+    severity_idx: index('vulnerability_findings_severity_idx').on(table.severity),
+    status_idx: index('vulnerability_findings_status_idx').on(table.status),
+    slaDueAt_idx: index('vulnerability_findings_sla_due_at_idx').on(table.slaDueAt),
+    cveId_idx: index('vulnerability_findings_cve_id_idx').on(table.cveId),
+  }),
+);
+
+/** Versioned secret material supporting rotation and rollback. */
+export const secretVersions = pgTable(
+  'secret_versions',
+  {
+    id: text('id').primaryKey(),
+    secretId: text('secret_id').notNull().references(() => encryptedSecrets.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    encryptedValue: text('encrypted_value').notNull(),
+    iv: text('iv').notNull(),
+    authTag: text('auth_tag').notNull(),
+    status: text('status').notNull().default('active'), // 'active' | 'previous' | 'revoked'
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+  },
+  (table) => ({
+    secretId_idx: index('secret_versions_secret_id_idx').on(table.secretId),
+    secret_version_unique_idx: uniqueIndex('secret_versions_secret_version_unique').on(
+      table.secretId,
+      table.version,
+    ),
+    status_idx: index('secret_versions_status_idx').on(table.status),
+  }),
+);
+
+export type ConsentRecord = typeof consentRecords.$inferSelect;
+export type NewConsentRecord = typeof consentRecords.$inferInsert;
+export type DataSubjectRequest = typeof dataSubjectRequests.$inferSelect;
+export type NewDataSubjectRequest = typeof dataSubjectRequests.$inferInsert;
+export type ProcessingAgreement = typeof processingAgreements.$inferSelect;
+export type NewProcessingAgreement = typeof processingAgreements.$inferInsert;
+export type DpiaRecord = typeof dpiaRecords.$inferSelect;
+export type NewDpiaRecord = typeof dpiaRecords.$inferInsert;
+export type BreachIncident = typeof breachIncidents.$inferSelect;
+export type NewBreachIncident = typeof breachIncidents.$inferInsert;
+export type PaymentToken = typeof paymentTokens.$inferSelect;
+export type NewPaymentToken = typeof paymentTokens.$inferInsert;
+export type VulnerabilityFinding = typeof vulnerabilityFindings.$inferSelect;
+export type NewVulnerabilityFinding = typeof vulnerabilityFindings.$inferInsert;
+export type SecretVersion = typeof secretVersions.$inferSelect;
+export type NewSecretVersion = typeof secretVersions.$inferInsert;
+export type SecretAuditLog = typeof secretAuditLog.$inferSelect;
+export type NewSecretAuditLog = typeof secretAuditLog.$inferInsert;

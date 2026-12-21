@@ -18,6 +18,7 @@ import type {
   ReferralPayoutResult,
   UserNotification,
   WatchlistMarket,
+  RetentionConfig,
 } from '../types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -96,6 +97,9 @@ export interface MarketFilters {
   category?: MarketCategoryFilter;
   weight_class?: string;
   search?: string;
+  fighter?: string;
+  dateFrom?: string;
+  dateTo?: string;
   sort?: 'date_asc' | 'date_desc' | 'pool_desc';
 }
 
@@ -125,6 +129,9 @@ export async function fetchMarkets(
   if (filters?.category) params.set('category', filters.category);
   if (filters?.weight_class) params.set('weight_class', filters.weight_class);
   if (filters?.search) params.set('search', filters.search);
+  if (filters?.fighter) params.set('fighter', filters.fighter);
+  if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) params.set('dateTo', filters.dateTo);
   if (filters?.sort) params.set('sort', filters.sort);
   if (pagination?.page) params.set('page', pagination.page.toString());
   if (pagination?.limit) params.set('limit', pagination.limit.toString());
@@ -274,148 +281,6 @@ export async function fetchNotifications(address: string, limit = 50): Promise<U
     `/api/engagement/notifications/${address}?limit=${limit}`,
   );
 }
-
-// ---------------------------------------------------------------------------
-// Watchlist
-// ---------------------------------------------------------------------------
-
-/**
- * Calls GET /api/watchlist.
- * Returns the authenticated user's watchlisted markets.
- */
-export async function fetchWatchlist(token: string): Promise<WatchlistMarket[]> {
-  return apiFetch<{ success: boolean; data: WatchlistMarket[] }>('/api/watchlist', {
-    method: 'GET',
-    token,
-  }).then((r) => r.data);
-}
-
-/**
- * Calls POST /api/watchlist/:marketId.
- * Adds a market to the user's watchlist.
- */
-export async function addToWatchlist(marketId: string, token: string): Promise<void> {
-  await apiFetch(`/api/watchlist/${marketId}`, { method: 'POST', token });
-}
-
-/**
- * Calls DELETE /api/watchlist/:marketId.
- * Removes a market from the user's watchlist.
- */
-export async function removeFromWatchlist(marketId: string, token: string): Promise<void> {
-  await apiFetch(`/api/watchlist/${marketId}`, { method: 'DELETE', token });
-}
-
-/**
- * Calls GET /api/watchlist/:marketId/status.
- * Returns whether the given market is on the user's watchlist.
- */
-export async function checkWatchlistStatus(
-  marketId: string,
-  token: string,
-): Promise<boolean> {
-  const res = await apiFetch<{ success: boolean; data: { watchlisted: boolean } }>(
-    `/api/watchlist/${marketId}/status`,
-    { method: 'GET', token },
-  );
-  return res.data.watchlisted;
-}
-
-// ---------------------------------------------------------------------------
-// Feedback
-// ---------------------------------------------------------------------------
-
-/**
- * Calls POST /api/feedback.
- * Submits user feedback. Auth is optional — anonymous submissions are accepted.
- */
-export async function submitFeedback(
-  input: {
-    category: string;
-    rating?: number;
-    message: string;
-    pageUrl?: string;
-  },
-  token?: string,
-): Promise<{ id: number }> {
-  const init: RequestInit = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  };
-  if (token) (init.headers as Record<string, string>)['Authorization'] = `Bearer ${token}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  init.signal = controller.signal;
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}/api/feedback`, init);
-  } catch (e) {
-    if ((e as Error).name === 'AbortError') throw new TimeoutError();
-    throw new NetworkError((e as Error).message);
-  } finally {
-    clearTimeout(timeoutId);
-  }
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new NetworkError(`Unexpected response: ${res.status} ${detail}`);
-  }
-  const data = await res.json() as { success: boolean; data: { id: number } };
-  return data.data;
-}
-
-// ---------------------------------------------------------------------------
-// Bug Reports
-// ---------------------------------------------------------------------------
-
-/**
- * Calls POST /api/bug-reports.
- * Submits a bug report. Auth is optional — anonymous submissions are accepted.
- */
-export async function submitBugReport(
-  input: {
-    title: string;
-    description: string;
-    severity?: string;
-    category?: string;
-    stepsToReproduce?: string;
-    expectedBehavior?: string;
-    actualBehavior?: string;
-    pageUrl?: string;
-    browserInfo?: Record<string, unknown>;
-  },
-  token?: string,
-): Promise<{ id: number }> {
-  const init: RequestInit = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  };
-  if (token) (init.headers as Record<string, string>)['Authorization'] = `Bearer ${token}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  init.signal = controller.signal;
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}/api/bug-reports`, init);
-  } catch (e) {
-    if ((e as Error).name === 'AbortError') throw new TimeoutError();
-    throw new NetworkError((e as Error).message);
-  } finally {
-    clearTimeout(timeoutId);
-  }
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new NetworkError(`Unexpected response: ${res.status} ${detail}`);
-  }
-  const data = await res.json() as { success: boolean; data: { id: number } };
-  return data.data;
-}
-
-import type {
-  WatchlistMarket,
-  RetentionConfig,
-} from '../types';
 
 // ---------------------------------------------------------------------------
 // Feedback

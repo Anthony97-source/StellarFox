@@ -1,0 +1,104 @@
+{
+  "suite": "engagement",
+  "commit": "local",
+  "timestamp": "2026-12-18T10:20:53.983Z",
+  "node_version": "v24.22.2",
+  "results": [
+    {
+      "name": "recordPredictionResult — first win (new user)",
+      "iterations": 1000,
+      "mean_ns": 2353,
+      "p50_ns": 1958,
+      "p95_ns": 3484,
+      "p99_ns": 9985,
+      "min_ns": 1181,
+      "max_ns": 35587,
+      "stddev_ns": 1857,
+      "ops_per_sec": 425055
+    },
+    {
+      "name": "recordPredictionResult — first loss (new user)",
+      "iterations": 1000,
+      "mean_ns": 3162,
+      "p50_ns": 2663,
+      "p95_ns": 5101,
+      "p99_ns": 9104,
+      "min_ns": 1283,
+      "max_ns": 56808,
+      "stddev_ns": 2930,
+      "ops_per_sec": 316261
+    },
+    {
+      "name": "recordPredictionResult — 3rd win triggers streak badge",
+      "iterations": 500,
+      "mean_ns": 6959,
+      "p50_ns": 5934,
+      "p95_ns": 12095,
+      "p99_ns": 21223,
+      "min_ns": 4022,
+      "max_ns": 46809,
+      "stddev_ns": 3546,
+      "ops_per_sec": 143709
+    },
+    {
+      "name": "recordPredictionResult — 10-win streak buildup",
+      "iterations": 200,
+      "mean_ns": 21333,
+      "p50_ns": 19288,
+      "p95_ns": 35551,
+      "p99_ns": 56824,
+      "min_ns": 11109,
+      "max_ns": 71795,
+      "stddev_ns": 10310,
+      "ops_per_sec": 46875
+    },
+    {
+      "name": "recordPredictionResult — loss resets 7-win streak",
+      "iterations": 500,
+      "mean_ns": 25040,
+      "p50_ns": 20392,
+      "p95_ns": 25520,
+      "p99_ns": 65266,
+      "min_ns": 10644,
+      "max_ns": 2191527,
+      "stddev_ns": 97273,
+      "ops_per_sec": 39935
+    },
+    {
+      "name": "referral payout — 3-level tree (1 referrer, 3 referees)",
+      "iterations": 1000,
+      "mean_ns": 5776,
+      "p50_ns": 1398,
+      "p95_ns": 2260,
+      "p99_ns": 3226,
+      "min_ns": 410,
+      "max_ns": 4394114,
+      "stddev_ns": 138848,
+      "ops_per_sec": 173145
+    },
+    {
+      "name": "leaderboard sort — 100 entries",
+      "iterations": 500,
+      "mean_ns": 47647,
+      "p50_ns": 38546,
+      "p95_ns": 51633,
+      "p99_ns": 67745,
+      "min_ns": 30508,
+      "max_ns": 1852432,
+      "stddev_ns": 106190,
+      "ops_per_sec": 20988
+    },
+    {
+      "name": "leaderboard sort — 1000 entries",
+      "iterations": 200,
+      "mean_ns": 276752,
+      "p50_ns": 240855,
+      "p95_ns": 418335,
+      "p99_ns": 472957,
+      "min_ns": 228248,
+      "max_ns": 883956,
+      "stddev_ns": 85634,
+      "ops_per_sec": 3613
+    }
+  ]
+}

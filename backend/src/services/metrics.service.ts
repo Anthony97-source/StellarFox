@@ -387,6 +387,128 @@ export const eventLoopLagMs = new Gauge({
   help: 'Event loop lag in milliseconds',
 });
 
+// ════════════════════════════════════════════════════════════════════════════
+// ── Compliance & Security Metrics (GDPR, Vulnerability Mgmt, Secrets) ────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking GDPR data export (right to access / portability) requests by outcome. */
+export const gdprExportRequestsTotal = new Counter({
+  name: 'gdpr_export_requests_total',
+  help: 'Total number of GDPR data export requests',
+  labelNames: ['status'] as const,
+});
+
+/** Gauge tracking the GDPR data export success rate (0-1), target 99%+. */
+export const gdprExportSuccessRate = new Gauge({
+  name: 'gdpr_export_success_rate',
+  help: 'GDPR data export success rate (0-1)',
+});
+
+/** Counter tracking GDPR erasure requests by outcome. */
+export const gdprErasureRequestsTotal = new Counter({
+  name: 'gdpr_erasure_requests_total',
+  help: 'Total number of GDPR erasure requests',
+  labelNames: ['status'] as const,
+});
+
+/** Gauge tracking GDPR erasure requests that breached the 30-day SLA. */
+export const gdprErasureSlaBreaches = new Gauge({
+  name: 'gdpr_erasure_sla_breaches',
+  help: 'Number of GDPR erasure requests that exceeded the 30-day SLA',
+});
+
+/** Counter tracking GDPR rectification requests by outcome. */
+export const gdprRectificationRequestsTotal = new Counter({
+  name: 'gdpr_rectification_requests_total',
+  help: 'Total number of GDPR rectification requests',
+  labelNames: ['status'] as const,
+});
+
+/** Counter tracking GDPR personal data breach notifications sent. */
+export const gdprBreachNotificationsTotal = new Counter({
+  name: 'gdpr_breach_notifications_total',
+  help: 'Total number of GDPR personal data breach notifications sent',
+  labelNames: ['recipient'] as const,
+});
+
+/** Gauge tracking the number of currently unpatched vulnerabilities. */
+export const unpatchedVulnerabilitiesGauge = new Gauge({
+  name: 'unpatched_vulnerabilities',
+  help: 'Number of currently unpatched vulnerabilities',
+  labelNames: ['severity', 'source'] as const,
+});
+
+/** Counter tracking critical vulnerability remediation SLA breaches (48h). */
+export const criticalRemediationSlaBreachesTotal = new Counter({
+  name: 'critical_remediation_sla_breaches_total',
+  help: 'Total number of critical vulnerability remediation SLA breaches',
+  labelNames: ['source'] as const,
+});
+
+/** Gauge tracking secret rotation status per secret (1 = rotated within policy, 0 = overdue). */
+export const secretRotationStatusGauge = new Gauge({
+  name: 'secret_rotation_status',
+  help: 'Secret rotation status (1 = compliant, 0 = overdue)',
+  labelNames: ['secret_name', 'environment'] as const,
+});
+
+/** Counter tracking secret rotation events by outcome. */
+export const secretRotationEventsTotal = new Counter({
+  name: 'secret_rotation_events_total',
+  help: 'Total number of secret rotation events',
+  labelNames: ['secret_name', 'status'] as const,
+});
+
+/** Counter tracking detected secret leakage incidents. */
+export const secretLeakageDetectedTotal = new Counter({
+  name: 'secret_leakage_detected_total',
+  help: 'Total number of secret leakage incidents detected',
+  labelNames: ['source'] as const,
+// ── Canary Deployment Metrics ─────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking the percentage of traffic currently routed to the canary. */
+export const canaryTrafficWeightPercent = new Gauge({
+  name: 'canary_traffic_weight_percent',
+  help: 'Percentage of traffic currently routed to the canary deployment',
+  labelNames: ['deployment'] as const,
+});
+
+/** Gauge tracking the observed error rate (0-1) for a deployment track. */
+export const canaryErrorRate = new Gauge({
+  name: 'canary_error_rate',
+  help: 'Observed error rate (0-1) for a deployment track',
+  labelNames: ['deployment', 'track'] as const,
+});
+
+/** Gauge tracking the observed p95 request latency in seconds for a deployment track. */
+export const canaryLatencyP95Seconds = new Gauge({
+  name: 'canary_latency_p95_seconds',
+  help: 'Observed p95 request latency in seconds for a deployment track',
+  labelNames: ['deployment', 'track'] as const,
+});
+
+/** Gauge tracking the remaining error budget (0-1) for a deployment. */
+export const canaryErrorBudgetRemaining = new Gauge({
+  name: 'canary_error_budget_remaining',
+  help: 'Remaining error budget (0-1) for a canary deployment',
+  labelNames: ['deployment'] as const,
+});
+
+/** Counter tracking canary rollbacks, labeled by deployment and reason. */
+export const canaryRollbacksTotal = new Counter({
+  name: 'canary_rollbacks_total',
+  help: 'Total number of canary rollbacks',
+  labelNames: ['deployment', 'reason'] as const,
+});
+
+/** Counter tracking canary traffic-shift promotions (weight increases). */
+export const canaryPromotionsTotal = new Counter({
+  name: 'canary_promotions_total',
+  help: 'Total number of canary traffic-shift promotions',
+  labelNames: ['deployment'] as const,
+});
+
 export type MetricsExportFormat = 'json' | 'csv';
 
 function escapeCsv(value: string): string {
@@ -423,4 +545,143 @@ export const SLOW_REQUEST_THRESHOLD_MS = 1000;
 
 /** DB queries taking longer than this (ms) are counted as slow and logged. */
 export const SLOW_QUERY_THRESHOLD_MS = 500;
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Canary Snapshot Helper ────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Snapshot of health signals used by the canary controller to decide promotions/rollbacks. */
+export interface CanaryMetricsSnapshot {
+  /** Total HTTP requests observed in the window. */
+  requestCount: number;
+  /** Fraction (0-1) of HTTP requests that returned a 5xx status. */
+  errorRate: number;
+  /** Estimated p95 HTTP request latency in seconds for the window. */
+  p95LatencySeconds: number;
+  /** Fraction (0-1) of DB queries that exceeded SLOW_QUERY_THRESHOLD_MS. */
+  dbSlowQueryRate: number;
+  /** Saturation proxy (0-1): fraction of DB pool connections currently in use. */
+  saturation: number;
+  /** Window length in milliseconds used for this snapshot. */
+  windowMs: number;
+  /** Timestamp (epoch ms) when the snapshot was computed. */
+  computedAt: number;
+}
+
+function isFiveXx(statusCode: string): boolean {
+  return statusCode.startsWith('5');
+}
+
+/**
+ * Compute a health snapshot from the existing HTTP and DB metrics for a given
+ * window. Intended for the canary controller to poll a single endpoint instead
+ * of scraping raw Prometheus output.
+ *
+ * Note: prom-client histograms expose cumulative buckets, so the p95 latency is
+ * an estimate derived from the cumulative bucket counts.
+ */
+export async function getCanaryMetricsSnapshot(windowMs: number): Promise<CanaryMetricsSnapshot> {
+  const metrics = await register.getMetricsAsJSON();
+
+  let requestCount = 0;
+  let errorCount = 0;
+  let latencySum = 0;
+  let latencyCount = 0;
+  const latencyBuckets: Array<{ le: number; count: number }> = [];
+
+  let dbQueryCount = 0;
+  let dbSlowCount = 0;
+
+  let poolSize = 0;
+  let poolAvailable = 0;
+
+  for (const metric of metrics) {
+    if (metric.name === 'http_requests_total') {
+      for (const sample of metric.values) {
+        const value = Number(sample.value) || 0;
+        requestCount += value;
+        if (isFiveXx(String(sample.labels.status_code ?? ''))) {
+          errorCount += value;
+        }
+      }
+    } else if (metric.name === 'http_request_duration_seconds') {
+      for (const sample of metric.values) {
+        const value = Number(sample.value) || 0;
+        if (sample.labels.le !== undefined) {
+          const le = Number(sample.labels.le);
+          if (Number.isFinite(le)) {
+            latencyBuckets.push({ le, count: value });
+          }
+        } else if (sample.labels.le === undefined && sample.labels.status_code !== undefined) {
+          // _sum / _count style samples are not present in JSON output; handled below.
+        }
+      }
+    } else if (metric.name === 'db_query_duration_seconds') {
+      for (const sample of metric.values) {
+        if (sample.labels.le === undefined) continue;
+        const le = Number(sample.labels.le);
+        if (Number.isFinite(le) && le >= SLOW_QUERY_THRESHOLD_MS / 1000) {
+          dbSlowCount = Math.max(dbSlowCount, Number(sample.value) || 0);
+        }
+      }
+    } else if (metric.name === 'db_slow_queries_total') {
+      for (const sample of metric.values) {
+        dbSlowCount += Number(sample.value) || 0;
+      }
+    } else if (metric.name === 'db_connection_pool_size') {
+      for (const sample of metric.values) {
+        poolSize += Number(sample.value) || 0;
+      }
+    } else if (metric.name === 'db_connection_pool_available') {
+      for (const sample of metric.values) {
+        poolAvailable += Number(sample.value) || 0;
+      }
+    }
+  }
+
+  // Derive latency sum/count from histogram buckets (cumulative).
+  latencyBuckets.sort((a, b) => a.le - b.le);
+  if (latencyBuckets.length > 0) {
+    latencyCount = latencyBuckets[latencyBuckets.length - 1].count;
+    latencySum = latencyCount; // placeholder; p95 derived from buckets below
+  }
+
+  let p95LatencySeconds = 0;
+  if (latencyCount > 0) {
+    const target = latencyCount * 0.95;
+    for (const bucket of latencyBuckets) {
+      if (bucket.count >= target) {
+        p95LatencySeconds = bucket.le;
+        break;
+      }
+    }
+  }
+
+  // DB query count is approximated from the highest cumulative bucket count.
+  let dbBucketMax = 0;
+  for (const metric of metrics) {
+    if (metric.name === 'db_query_duration_seconds') {
+      for (const sample of metric.values) {
+        if (sample.labels.le === undefined) continue;
+        const value = Number(sample.value) || 0;
+        if (value > dbBucketMax) dbBucketMax = value;
+      }
+    }
+  }
+  dbQueryCount = dbBucketMax;
+
+  const errorRate = requestCount > 0 ? errorCount / requestCount : 0;
+  const dbSlowQueryRate = dbQueryCount > 0 ? Math.min(1, dbSlowCount / dbQueryCount) : 0;
+  const saturation = poolSize > 0 ? Math.min(1, Math.max(0, (poolSize - poolAvailable) / poolSize)) : 0;
+
+  return {
+    requestCount,
+    errorRate,
+    p95LatencySeconds,
+    dbSlowQueryRate,
+    saturation,
+    windowMs,
+    computedAt: Date.now(),
+  };
+}
 
