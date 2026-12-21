@@ -27,6 +27,13 @@
     "test:unit": "jest --testPathIgnorePatterns='tests/(integration|e2e)/|\\.(integration|e2e)\\.test\\.ts$'",
     "test:integration": "jest --runInBand --testPathPatterns='tests/integration|\\.integration\\.test\\.ts$'",
     "test:e2e": "jest --runInBand --testPathPatterns=tests/e2e",
+    "test:load": "k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
+    "test:load:baseline": "PROFILE=baseline k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
+    "test:load:spike": "PROFILE=spike k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
+    "test:load:sustained": "PROFILE=sustained k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
+    "test:load:ramp-up": "PROFILE=ramp-up k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
+    "test:load:chaos": "PROFILE=chaos k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
+    "test:load:forecast": "PROFILE=forecast-accuracy k6 run --include-system-env-vars tests/load/comprehensive.loadtest.js",
     "test:coverage": "jest --coverage --testPathIgnorePatterns='tests/(integration|e2e)/|\\.(integration|e2e)\\.test\\.ts$'"
   },
   "dependencies": {
