@@ -196,4 +196,273 @@ VALUES
   ('blockchain_event', 730, 180, true, 'Keep blockchain events for 2 years')
 ON CONFLICT (entity_type) DO NOTHING;
 
+-- =====================================================================
+-- 6. DISASTER RECOVERY AUTOMATION TABLES
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS dr_drill_runs (
+  id BIGSERIAL PRIMARY KEY,
+  drill_id VARCHAR(100) NOT NULL UNIQUE,
+  drill_type VARCHAR(50) NOT NULL,
+  scenario VARCHAR(100) NOT NULL,
+  primary_region VARCHAR(50) NOT NULL,
+  secondary_region VARCHAR(50) NOT NULL,
+  status VARCHAR(50) NOT NULL DEFAULT 'pending',
+  started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  completed_at TIMESTAMP WITH TIME ZONE,
+  rto_target_seconds INTEGER NOT NULL DEFAULT 3600,
+  rpo_target_seconds INTEGER NOT NULL DEFAULT 900,
+  actual_rto_seconds INTEGER,
+  actual_rpo_seconds INTEGER,
+  rto_met BOOLEAN,
+  rpo_met BOOLEAN,
+  success BOOLEAN NOT NULL DEFAULT false,
+  steps_executed INTEGER DEFAULT 0,
+  steps_failed INTEGER DEFAULT 0,
+  error_messages TEXT,
+  report JSONB,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS failover_orchestration_state (
+  id SERIAL PRIMARY KEY,
+  orchestration_id VARCHAR(100) NOT NULL UNIQUE,
+  component VARCHAR(100) NOT NULL,
+  current_state VARCHAR(50) NOT NULL DEFAULT 'idle',
+  previous_state VARCHAR(50),
+  active_region VARCHAR(50),
+  target_region VARCHAR(50),
+  trigger_type VARCHAR(50),
+  trigger_reason TEXT,
+  is_automated BOOLEAN NOT NULL DEFAULT true,
+  started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  completed_at TIMESTAMP WITH TIME ZONE,
+  last_heartbeat TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  metadata JSONB,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS cross_region_backups (
+  id BIGSERIAL PRIMARY KEY,
+  backup_id VARCHAR(100) NOT NULL UNIQUE,
+  source_region VARCHAR(50) NOT NULL,
+  target_region VARCHAR(50) NOT NULL,
+  resource_type VARCHAR(50) NOT NULL,
+  resource_id VARCHAR(255) NOT NULL,
+  backup_type VARCHAR(50) NOT NULL DEFAULT 'incremental',
+  size_bytes BIGINT DEFAULT 0,
+  checksum TEXT,
+  status VARCHAR(50) NOT NULL DEFAULT 'pending',
+  started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  completed_at TIMESTAMP WITH TIME ZONE,
+  duration_seconds INTEGER,
+  retention_until TIMESTAMP WITH TIME ZONE,
+  verified BOOLEAN NOT NULL DEFAULT false,
+  error_message TEXT,
+  metadata JSONB
+);
+
+CREATE TABLE IF NOT EXISTS sync_verification_results (
+  id BIGSERIAL PRIMARY KEY,
+  verification_id VARCHAR(100) NOT NULL,
+  source_region VARCHAR(50) NOT NULL,
+  target_region VARCHAR(50) NOT NULL,
+  resource_type VARCHAR(50) NOT NULL,
+  resource_id VARCHAR(255) NOT NULL,
+  source_checksum TEXT,
+  target_checksum TEXT,
+  is_in_sync BOOLEAN NOT NULL DEFAULT false,
+  lag_seconds INTEGER DEFAULT 0,
+  records_compared BIGINT DEFAULT 0,
+  records_mismatched BIGINT DEFAULT 0,
+  verified_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  details JSONB
+);
+
+-- DR drill reporting indexes
+CREATE INDEX IF NOT EXISTS idx_dr_drill_runs_drill_type
+  ON dr_drill_runs(drill_type);
+CREATE INDEX IF NOT EXISTS idx_dr_drill_runs_status
+  ON dr_drill_runs(status);
+CREATE INDEX IF NOT EXISTS idx_dr_drill_runs_started_at
+  ON dr_drill_runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dr_drill_runs_success
+  ON dr_drill_runs(success);
+
+-- Failover orchestration indexes
+CREATE INDEX IF NOT EXISTS idx_failover_orchestration_component
+  ON failover_orchestration_state(component);
+CREATE INDEX IF NOT EXISTS idx_failover_orchestration_state
+  ON failover_orchestration_state(current_state);
+CREATE INDEX IF NOT EXISTS idx_failover_orchestration_updated_at
+  ON failover_orchestration_state(updated_at DESC);
+
+-- Cross-region backup indexes
+CREATE INDEX IF NOT EXISTS idx_cross_region_backups_target_region
+  ON cross_region_backups(target_region);
+CREATE INDEX IF NOT EXISTS idx_cross_region_backups_resource
+  ON cross_region_backups(resource_type, resource_id);
+CREATE INDEX IF NOT EXISTS idx_cross_region_backups_status
+  ON cross_region_backups(status);
+CREATE INDEX IF NOT EXISTS idx_cross_region_backups_started_at
+  ON cross_region_backups(started_at DESC);
+
+-- Sync verification indexes
+CREATE INDEX IF NOT EXISTS idx_sync_verification_resource
+  ON sync_verification_results(resource_type, resource_id);
+CREATE INDEX IF NOT EXISTS idx_sync_verification_in_sync
+  ON sync_verification_results(is_in_sync);
+CREATE INDEX IF NOT EXISTS idx_sync_verification_verified_at
+  ON sync_verification_results(verified_at DESC);
+
+-- =====================================================================
+-- 7. INFRASTRUCTURE COST OPTIMIZATION TABLES
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS cost_optimization_recommendations (
+  id BIGSERIAL PRIMARY KEY,
+  recommendation_id VARCHAR(100) NOT NULL UNIQUE,
+  category VARCHAR(50) NOT NULL,
+  resource_type VARCHAR(50) NOT NULL,
+  resource_id VARCHAR(255) NOT NULL,
+  region VARCHAR(50),
+  current_config JSONB,
+  recommended_config JSONB,
+  estimated_monthly_savings DECIMAL(12,2) DEFAULT 0,
+  estimated_annual_savings DECIMAL(12,2) DEFAULT 0,
+  confidence_score DECIMAL(5,2) DEFAULT 0,
+  risk_level VARCHAR(20) DEFAULT 'low',
+  status VARCHAR(50) NOT NULL DEFAULT 'open',
+  applied_at TIMESTAMP WITH TIME ZONE,
+  dismissed_at TIMESTAMP WITH TIME ZONE,
+  dismissed_reason TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS rightsizing_history (
+  id BIGSERIAL PRIMARY KEY,
+  resource_type VARCHAR(50) NOT NULL,
+  resource_id VARCHAR(255) NOT NULL,
+  region VARCHAR(50),
+  previous_instance_type VARCHAR(100),
+  new_instance_type VARCHAR(100),
+  cpu_utilization_avg DECIMAL(5,2),
+  cpu_utilization_p95 DECIMAL(5,2),
+  memory_utilization_avg DECIMAL(5,2),
+  memory_utilization_p95 DECIMAL(5,2),
+  monthly_cost_before DECIMAL(12,2),
+  monthly_cost_after DECIMAL(12,2),
+  monthly_savings DECIMAL(12,2),
+  performance_impact VARCHAR(50) DEFAULT 'none',
+  applied_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  applied_by VARCHAR(255),
+  metadata JSONB
+);
+
+CREATE TABLE IF NOT EXISTS reserved_instance_coverage (
+  id BIGSERIAL PRIMARY KEY,
+  reservation_id VARCHAR(100) NOT NULL UNIQUE,
+  resource_type VARCHAR(50) NOT NULL,
+  instance_family VARCHAR(50),
+  region VARCHAR(50) NOT NULL,
+  term_months INTEGER NOT NULL DEFAULT 12,
+  payment_option VARCHAR(50) NOT NULL DEFAULT 'no_upfront',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  hourly_cost DECIMAL(12,4),
+  on_demand_hourly_cost DECIMAL(12,4),
+  utilization_percentage DECIMAL(5,2) DEFAULT 0,
+  expires_at TIMESTAMP WITH TIME ZONE,
+  status VARCHAR(50) NOT NULL DEFAULT 'active',
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS spot_instance_usage (
+  id BIGSERIAL PRIMARY KEY,
+  instance_id VARCHAR(255) NOT NULL,
+  instance_type VARCHAR(100) NOT NULL,
+  region VARCHAR(50) NOT NULL,
+  workload_type VARCHAR(100),
+  interruption_count INTEGER DEFAULT 0,
+  running_hours DECIMAL(12,2) DEFAULT 0,
+  spot_cost DECIMAL(12,2) DEFAULT 0,
+  on_demand_cost DECIMAL(12,2) DEFAULT 0,
+  savings DECIMAL(12,2) DEFAULT 0,
+  status VARCHAR(50) NOT NULL DEFAULT 'running',
+  started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  terminated_at TIMESTAMP WITH TIME ZONE,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS storage_tier_policies (
+  id SERIAL PRIMARY KEY,
+  policy_name VARCHAR(100) NOT NULL UNIQUE,
+  resource_type VARCHAR(50) NOT NULL,
+  current_tier VARCHAR(50) NOT NULL,
+  target_tier VARCHAR(50) NOT NULL,
+  transition_after_days INTEGER NOT NULL DEFAULT 30,
+  expiration_after_days INTEGER,
+  enabled BOOLEAN NOT NULL DEFAULT true,
+  estimated_monthly_savings DECIMAL(12,2) DEFAULT 0,
+  last_applied_at TIMESTAMP WITH TIME ZONE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS network_cost_metrics (
+  id BIGSERIAL PRIMARY KEY,
+  metric_timestamp TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  region VARCHAR(50) NOT NULL,
+  source_zone VARCHAR(50),
+  destination_zone VARCHAR(50),
+  traffic_type VARCHAR(50) NOT NULL,
+  bytes_transferred BIGINT DEFAULT 0,
+  cost DECIMAL(12,4) DEFAULT 0,
+  request_count BIGINT DEFAULT 0,
+  nat_gateway_hours DECIMAL(12,2) DEFAULT 0,
+  metadata JSONB
+);
+
+-- Cost dashboard indexes
+CREATE INDEX IF NOT EXISTS idx_cost_recommendations_category
+  ON cost_optimization_recommendations(category);
+CREATE INDEX IF NOT EXISTS idx_cost_recommendations_status
+  ON cost_optimization_recommendations(status);
+CREATE INDEX IF NOT EXISTS idx_cost_recommendations_resource
+  ON cost_optimization_recommendations(resource_type, resource_id);
+CREATE INDEX IF NOT EXISTS idx_cost_recommendations_savings
+  ON cost_optimization_recommendations(estimated_monthly_savings DESC);
+
+CREATE INDEX IF NOT EXISTS idx_rightsizing_history_resource
+  ON rightsizing_history(resource_type, resource_id);
+CREATE INDEX IF NOT EXISTS idx_rightsizing_history_applied_at
+  ON rightsizing_history(applied_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_reserved_instance_region
+  ON reserved_instance_coverage(region);
+CREATE INDEX IF NOT EXISTS idx_reserved_instance_status
+  ON reserved_instance_coverage(status);
+CREATE INDEX IF NOT EXISTS idx_reserved_instance_expires_at
+  ON reserved_instance_coverage(expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_spot_instance_region
+  ON spot_instance_usage(region);
+CREATE INDEX IF NOT EXISTS idx_spot_instance_status
+  ON spot_instance_usage(status);
+CREATE INDEX IF NOT EXISTS idx_spot_instance_started_at
+  ON spot_instance_usage(started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_storage_tier_policies_enabled
+  ON storage_tier_policies(enabled);
+CREATE INDEX IF NOT EXISTS idx_storage_tier_policies_resource_type
+  ON storage_tier_policies(resource_type);
+
+CREATE INDEX IF NOT EXISTS idx_network_cost_metrics_timestamp
+  ON network_cost_metrics(metric_timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_network_cost_metrics_region
+  ON network_cost_metrics(region);
+CREATE INDEX IF NOT EXISTS idx_network_cost_metrics_traffic_type
+  ON network_cost_metrics(traffic_type);
+
 COMMIT;

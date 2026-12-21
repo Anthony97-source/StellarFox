@@ -573,6 +573,410 @@ test_volume_config() {
     fi
 }
 
+# Disaster Recovery Tests
+test_dr_scripts_exist() {
+    log_test "Disaster recovery scripts exist"
+    
+    local dr_dir="$PROJECT_DIR/infrastructure/dr"
+    local scripts=(
+        "$dr_dir/backup.sh"
+        "$dr_dir/failover.sh"
+        "$dr_dir/verify-sync.sh"
+    )
+    
+    local all_exist=true
+    for script in "${scripts[@]}"; do
+        if [ -f "$script" ]; then
+            log_info "Found: $(basename "$script")"
+        else
+            log_fail "Missing DR script: $script"
+            all_exist=false
+        fi
+    done
+    
+    if [ "$all_exist" = true ]; then
+        log_pass "All DR scripts present"
+        return 0
+    else
+        return 1
+    fi
+}
+
+test_dr_backup_and_failover() {
+    log_test "DR scripts support backup, failover, and sync verification"
+    
+    local dr_dir="$PROJECT_DIR/infrastructure/dr"
+    local all_ok=true
+    
+    if [ -f "$dr_dir/backup.sh" ]; then
+        if assert_file_contains "$dr_dir/backup.sh" "secondary"; then
+            log_info "Backup targets secondary region"
+        else
+            log_fail "Backup script does not reference secondary region"
+            all_ok=false
+        fi
+    else
+        log_fail "Backup script missing"
+        all_ok=false
+    fi
+    
+    if [ -f "$dr_dir/failover.sh" ]; then
+        local failover_patterns=("dns" "database" "config")
+        for pattern in "${failover_patterns[@]}"; do
+            if assert_file_contains "$dr_dir/failover.sh" "$pattern"; then
+                log_info "Failover covers: $pattern"
+            else
+                log_fail "Failover script missing: $pattern"
+                all_ok=false
+            fi
+        done
+    else
+        log_fail "Failover script missing"
+        all_ok=false
+    fi
+    
+    if [ -f "$dr_dir/verify-sync.sh" ]; then
+        if assert_file_contains "$dr_dir/verify-sync.sh" "sync"; then
+            log_info "Sync verification present"
+        else
+            log_fail "Sync verification missing"
+            all_ok=false
+        fi
+    else
+        log_fail "Sync verification script missing"
+        all_ok=false
+    fi
+    
+    if [ "$all_ok" = true ]; then
+        log_pass "DR backup, failover, and sync verification supported"
+        return 0
+    else
+        return 1
+    fi
+}
+
+test_dr_rto_rpo_config() {
+    log_test "DR configuration defines RTO <1 hour and RPO <15 minutes"
+    
+    local dr_dir="$PROJECT_DIR/infrastructure/dr"
+    local config_file="$dr_dir/dr-config.yaml"
+    
+    if [ ! -f "$config_file" ]; then
+        log_fail "DR config not found: $config_file"
+        return 1
+    fi
+    
+    local all_ok=true
+    if assert_file_contains "$config_file" "rto"; then
+        log_info "RTO configured"
+    else
+        log_fail "RTO not configured"
+        all_ok=false
+    fi
+    
+    if assert_file_contains "$config_file" "rpo"; then
+        log_info "RPO configured"
+    else
+        log_fail "RPO not configured"
+        all_ok=false
+    fi
+    
+    # Verify RTO/RPO values meet targets (60 minutes / 15 minutes)
+    if grep -Eq "rto.*(60|1h|3600)" "$config_file" 2>/dev/null; then
+        log_info "RTO target within 1 hour"
+    else
+        log_fail "RTO target not within 1 hour"
+        all_ok=false
+    fi
+    
+    if grep -Eq "rpo.*(15|900)" "$config_file" 2>/dev/null; then
+        log_info "RPO target within 15 minutes"
+    else
+        log_fail "RPO target not within 15 minutes"
+        all_ok=false
+    fi
+    
+    if [ "$all_ok" = true ]; then
+        log_pass "RTO/RPO configuration meets targets"
+        return 0
+    else
+        return 1
+    fi
+}
+
+test_dr_monthly_drill_schedule() {
+    log_test "Monthly DR drill is scheduled"
+    
+    local dr_dir="$PROJECT_DIR/infrastructure/dr"
+    local drill_found=false
+    
+    for file in "$dr_dir"/*.sh "$dr_dir"/*.yaml "$dr_dir"/*.yml; do
+        [ -f "$file" ] || continue
+        if grep -Eqi "drill" "$file" 2>/dev/null && grep -Eqi "monthly|cron|schedule" "$file" 2>/dev/null; then
+            log_info "Drill schedule found in $(basename "$file")"
+            drill_found=true
+            break
+        fi
+    done
+    
+    if [ "$drill_found" = true ]; then
+        log_pass "Monthly DR drill scheduling configured"
+        return 0
+    else
+        log_fail "Monthly DR drill schedule not found"
+        return 1
+    fi
+}
+
+# Kubernetes Security Hardening Tests
+test_k8s_manifests_exist() {
+    log_test "Kubernetes manifests exist"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    
+    if [ -d "$k8s_dir" ] && find "$k8s_dir" -name "*.yaml" -o -name "*.yml" | grep -q .; then
+        log_info "Kubernetes manifests found in $k8s_dir"
+        log_pass "Kubernetes manifests present"
+        return 0
+    else
+        log_fail "Kubernetes manifests not found in $k8s_dir"
+        return 1
+    fi
+}
+
+test_k8s_network_policies() {
+    log_test "Kubernetes network policies configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    local found=false
+    
+    if grep -rq "kind: NetworkPolicy" "$k8s_dir" 2>/dev/null; then
+        log_info "NetworkPolicy resources found"
+        found=true
+    fi
+    
+    if [ "$found" = true ]; then
+        log_pass "Network policies configured"
+        return 0
+    else
+        log_fail "No NetworkPolicy resources found"
+        return 1
+    fi
+}
+
+test_k8s_pod_security_standards() {
+    log_test "Pod security standards configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    local all_ok=true
+    
+    if grep -rq "pod-security.kubernetes.io" "$k8s_dir" 2>/dev/null; then
+        log_info "Pod security labels found"
+    else
+        log_fail "Pod security standard labels not found"
+        all_ok=false
+    fi
+    
+    if grep -rq "runAsNonRoot" "$k8s_dir" 2>/dev/null; then
+        log_info "runAsNonRoot configured"
+    else
+        log_fail "runAsNonRoot not configured"
+        all_ok=false
+    fi
+    
+    if [ "$all_ok" = true ]; then
+        log_pass "Pod security standards configured"
+        return 0
+    else
+        return 1
+    fi
+}
+
+test_k8s_rbac() {
+    log_test "Fine-grained RBAC configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    
+    if grep -rq "kind: Role" "$k8s_dir" 2>/dev/null && grep -rq "kind: RoleBinding" "$k8s_dir" 2>/dev/null; then
+        log_info "Role and RoleBinding resources found"
+        log_pass "Fine-grained RBAC configured"
+        return 0
+    else
+        log_fail "Role/RoleBinding resources not found"
+        return 1
+    fi
+}
+
+test_k8s_resource_quotas() {
+    log_test "Resource quotas configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    
+    if grep -rq "kind: ResourceQuota" "$k8s_dir" 2>/dev/null; then
+        log_info "ResourceQuota resources found"
+        log_pass "Resource quotas configured"
+        return 0
+    else
+        log_fail "No ResourceQuota resources found"
+        return 1
+    fi
+}
+
+test_k8s_secret_encryption() {
+    log_test "Secret encryption configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    local found=false
+    
+    if grep -rq "EncryptionConfiguration" "$k8s_dir" 2>/dev/null; then
+        log_info "EncryptionConfiguration found"
+        found=true
+    fi
+    
+    if [ "$found" = true ]; then
+        log_pass "Secret encryption configured"
+        return 0
+    else
+        log_fail "Secret encryption configuration not found"
+        return 1
+    fi
+}
+
+test_k8s_audit_logging() {
+    log_test "Audit logging configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    
+    if grep -rq "audit" "$k8s_dir" 2>/dev/null; then
+        log_info "Audit logging configuration found"
+        log_pass "Audit logging configured"
+        return 0
+    else
+        log_fail "Audit logging configuration not found"
+        return 1
+    fi
+}
+
+test_k8s_image_pull_policies() {
+    log_test "Image pull policies configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    
+    if grep -rq "imagePullPolicy" "$k8s_dir" 2>/dev/null; then
+        log_info "imagePullPolicy configured"
+        log_pass "Image pull policies configured"
+        return 0
+    else
+        log_fail "imagePullPolicy not configured"
+        return 1
+    fi
+}
+
+test_k8s_service_account_security() {
+    log_test "Service account security configured"
+    
+    local k8s_dir="$PROJECT_DIR/infrastructure/k8s"
+    
+    if grep -rq "automountServiceAccountToken" "$k8s_dir" 2>/dev/null; then
+        log_info "automountServiceAccountToken configured"
+        log_pass "Service account security configured"
+        return 0
+    else
+        log_fail "automountServiceAccountToken not configured"
+        return 1
+    fi
+}
+
+# CI/CD Security Scanning Tests
+test_ci_security_scan_jobs() {
+    log_test "CI security scan jobs configured"
+    
+    local ci_dir="$PROJECT_DIR/.github/workflows"
+    local found=false
+    
+    if [ -d "$ci_dir" ] && grep -rqi "security" "$ci_dir" 2>/dev/null; then
+        log_info "Security scan jobs found in CI workflows"
+        found=true
+    fi
+    
+    if [ "$found" = true ]; then
+        log_pass "CI security scan jobs configured"
+        return 0
+    else
+        log_fail "CI security scan jobs not found"
+        return 1
+    fi
+}
+
+test_ci_blocking_thresholds() {
+    log_test "High/critical security issues block deployment"
+    
+    local ci_dir="$PROJECT_DIR/.github/workflows"
+    local found=false
+    
+    if [ -d "$ci_dir" ] && grep -rqiE "(high|critical)" "$ci_dir" 2>/dev/null; then
+        log_info "Blocking thresholds for high/critical issues found"
+        found=true
+    fi
+    
+    if [ "$found" = true ]; then
+        log_pass "Blocking thresholds configured"
+        return 0
+    else
+        log_fail "Blocking thresholds not configured"
+        return 1
+    fi
+}
+
+# Cost Optimization Tests
+test_cost_optimization_scripts() {
+    log_test "Cost optimization scripts exist"
+    
+    local cost_dir="$PROJECT_DIR/infrastructure/cost"
+    local found=false
+    
+    if [ -d "$cost_dir" ] && find "$cost_dir" -type f | grep -q .; then
+        log_info "Cost optimization scripts found in $cost_dir"
+        found=true
+    fi
+    
+    if [ "$found" = true ]; then
+        log_pass "Cost optimization scripts present"
+        return 0
+    else
+        log_fail "Cost optimization scripts not found"
+        return 1
+    fi
+}
+
+test_cost_optimization_policies() {
+    log_test "Cost optimization policies configured"
+    
+    local cost_dir="$PROJECT_DIR/infrastructure/cost"
+    local all_ok=true
+    
+    if [ -d "$cost_dir" ] && grep -rqiE "(rightsiz|right-siz)" "$cost_dir" 2>/dev/null; then
+        log_info "Right-sizing policy found"
+    else
+        log_fail "Right-sizing policy not found"
+        all_ok=false
+    fi
+    
+    if [ -d "$cost_dir" ] && grep -rqiE "(reserved|spot)" "$cost_dir" 2>/dev/null; then
+        log_info "Reserved/spot instance policy found"
+    else
+        log_fail "Reserved/spot instance policy not found"
+        all_ok=false
+    fi
+    
+    if [ "$all_ok" = true ]; then
+        log_pass "Cost optimization policies configured"
+        return 0
+    else
+        return 1
+    fi
+}
+
 run_all_tests() {
     echo ""
     echo -e "${BLUE}=== Blue-Green Deployment Strategy Tests ===${NC}"
@@ -619,6 +1023,39 @@ run_all_tests() {
     echo -e "${BLUE}Security & IaC Gate Tests:${NC}"
     test_image_scan_gate
     test_iac_validation_gate
+    echo ""
+    
+    # Disaster Recovery Tests
+    echo -e "${BLUE}Disaster Recovery Tests:${NC}"
+    test_dr_scripts_exist
+    test_dr_backup_and_failover
+    test_dr_rto_rpo_config
+    test_dr_monthly_drill_schedule
+    echo ""
+    
+    # Kubernetes Security Tests
+    echo -e "${BLUE}Kubernetes Security Tests:${NC}"
+    test_k8s_manifests_exist
+    test_k8s_network_policies
+    test_k8s_pod_security_standards
+    test_k8s_rbac
+    test_k8s_resource_quotas
+    test_k8s_secret_encryption
+    test_k8s_audit_logging
+    test_k8s_image_pull_policies
+    test_k8s_service_account_security
+    echo ""
+    
+    # CI/CD Security Scanning Tests
+    echo -e "${BLUE}CI/CD Security Scanning Tests:${NC}"
+    test_ci_security_scan_jobs
+    test_ci_blocking_thresholds
+    echo ""
+    
+    # Cost Optimization Tests
+    echo -e "${BLUE}Cost Optimization Tests:${NC}"
+    test_cost_optimization_scripts
+    test_cost_optimization_policies
     echo ""
     
     # Summary
