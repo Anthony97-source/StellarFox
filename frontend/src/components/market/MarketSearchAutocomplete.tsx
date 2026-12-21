@@ -5,7 +5,7 @@
 // Fighter-name search input with dropdown suggestions.
 // ============================================================
 
-import { useRef, useState, useId, useCallback, useEffect } from 'react';
+import { useRef, useState, useId, useCallback, useEffect, type ReactElement } from 'react';
 import type { MarketSuggestion } from '../../services/api';
 import { useMarketAutocomplete } from '../../hooks/useMarketAutocomplete';
 
@@ -35,7 +35,7 @@ export function MarketSearchAutocomplete({
   onCommit,
   placeholder = 'Search fighters…',
   className = '',
-}: Readonly<MarketSearchAutocompleteProps>): JSX.Element {
+}: Readonly<MarketSearchAutocompleteProps>): ReactElement {
   const listboxId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -138,6 +138,7 @@ export function MarketSearchAutocomplete({
       {/* ── Input ─────────────────────────────────────────── */}
       <input
         ref={inputRef}
+        id="market-search"
         type="search"
         role="combobox"
         aria-label="Search fighters"

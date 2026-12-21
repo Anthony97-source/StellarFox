@@ -1,15 +1,28 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { MarketSearchAutocomplete } from './MarketSearchAutocomplete';
+import {
+  readSavedMarketSearches,
+  writeSavedMarketSearches,
+  type MarketFilterKey,
+  type SavedMarketSearch,
+  type SavedMarketSearchFilters,
+} from './savedMarketSearches';
 
-export type SortOption = 'date_asc' | 'date_desc' | 'pool_desc';
-export type SortOption = 'newest' | 'ending_soon' | 'biggest_pool';
-import { useEffect, useRef, useState } from 'react';
+const FILTER_KEYS: MarketFilterKey[] = [
+  'search',
+  'fighter',
+  'status',
+  'category',
+  'weight_class',
+  'dateFrom',
+  'dateTo',
+  'sort',
+];
 
 const WEIGHT_CLASSES = [
-  '',
   'Heavyweight',
   'Light Heavyweight',
   'Super Middleweight',
@@ -27,209 +40,322 @@ const WEIGHT_CLASSES = [
   'Minimumweight',
 ] as const;
 
-const CATEGORY_LABELS = {
-  COMBAT_SPORTS: 'Combat Sports',
-  BOXING: 'Boxing',
-  MMA: 'MMA',
-  KICKBOXING: 'Kickboxing',
-  OTHER: 'Other',
-} as const;
-
-const STATUS_TABS = [
-  { label: 'All',      value: '' },
-  { label: 'Open',     value: 'open' },
-  { label: 'Locked',   value: 'locked' },
-  { label: 'Resolved', value: 'resolved' },
+const CATEGORIES = [
+  { value: 'BOXING', label: 'Boxing' },
+  { value: 'MMA', label: 'MMA' },
+  { value: 'KICKBOXING', label: 'Kickboxing' },
+  { value: 'OTHER', label: 'Other' },
+  { value: 'COMBAT_SPORTS', label: 'Combat Sports' },
 ] as const;
 
-const SORT_OPTIONS: { label: string; value: SortOption }[] = [
+const STATUSES = [
+  { label: 'All', value: '' },
+  { label: 'Open', value: 'open' },
+  { label: 'Locked', value: 'locked' },
+  { label: 'Resolved', value: 'resolved' },
+  { label: 'Cancelled', value: 'cancelled' },
+  { label: 'Disputed', value: 'disputed' },
+] as const;
+
 const SORT_OPTIONS = [
-  { label: 'Newest',       value: 'date_desc' },
-  { label: 'Ending Soon',  value: 'date_asc' },
-  { label: 'Biggest Pool', value: 'pool_desc' },
-];
+  { label: 'Newest', value: 'date_desc' },
+  { label: 'Ending soon', value: 'date_asc' },
+  { label: 'Biggest pool', value: 'pool_desc' },
+] as const;
 
-interface MarketFiltersProps {
-  weightClass: string;
-  status: string;
-  sort: string;
-  search: string;
-  sort: SortOption;
-  weightClass: string;
-  category: string;
+function readCurrentFilters(params: URLSearchParams): SavedMarketSearchFilters {
+  const filters: SavedMarketSearchFilters = {};
+  for (const key of FILTER_KEYS) {
+    const value = params.get(key);
+    if (value) filters[key] = value;
+  }
+  return filters;
 }
 
-interface MarketFiltersProps {
-  onChange?: (values: MarketFilterValues) => void;
-}
-
-export function MarketFilters({ onChange }: Readonly<MarketFiltersProps>): JSX.Element {
+export function MarketFilters(): ReactElement {
   const router = useRouter();
   const searchParams = useSearchParams();
-
-  const status     = searchParams.get('status')      ?? '';
-  const sort       = (searchParams.get('sort')       ?? 'date_desc') as SortOption;
-  const searchParam = searchParams.get('search')     ?? '';
-  const weightClass = searchParams.get('weight_class') ?? '';
-  const weightClass = searchParams.get('weightClass') ?? '';
-  const category = searchParams.get('category') ?? '';
-
-  const [searchInput, setSearchInput] = useState(searchParam);
-  onWeightClassChange: (value: string) => void;
-  onStatusChange: (value: string) => void;
-  onSortChange: (value: string) => void;
-  onSearchChange: (value: string) => void;
-}
-
-export function MarketFilters({
-  weightClass,
-  status,
-  sort,
-  search,
-  onWeightClassChange,
-  onStatusChange,
-  onSortChange,
-  onSearchChange,
-}: Readonly<MarketFiltersProps>): JSX.Element {
-  const [searchInput, setSearchInput] = useState(search);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paramsString = searchParams.toString();
+  const currentFilters = readCurrentFilters(new URLSearchParams(paramsString));
+  const status = currentFilters.status ?? '';
+  const sort = currentFilters.sort ?? 'date_desc';
+  const search = currentFilters.search ?? '';
+  const [savedSearches, setSavedSearches] = useState<SavedMarketSearch[]>([]);
+  const [searchName, setSearchName] = useState('');
+  const [selectedSearchId, setSelectedSearchId] = useState('');
+  const [storageError, setStorageError] = useState<string | null>(null);
   const statusTabsRef = useRef<HTMLDivElement>(null);
-  const setParam = useCallback(
-    (updates: Record<string, string | null>) => {
-      const params = new URLSearchParams(searchParams.toString());
+
+  useEffect(() => {
+    try {
+      setSavedSearches(readSavedMarketSearches());
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : 'Unable to load saved searches.');
+    }
+  }, []);
+
+  const updateQuery = useCallback(
+    (updates: Partial<Record<MarketFilterKey, string | null>>) => {
+      const params = new URLSearchParams(paramsString);
       for (const [key, value] of Object.entries(updates)) {
-        if (value === null || value === '') {
-          params.delete(key);
-        } else {
-          params.set(key, value);
-        }
+        if (!value) params.delete(key);
+        else params.set(key, value);
       }
       params.delete('page');
       router.replace(`?${params.toString()}`);
     },
-    [router, searchParams],
+    [paramsString, router],
   );
 
-  useEffect(() => {
-    setSearchInput(search);
-  }, [search]);
-
-  const handleSearchChange = (value: string) => {
-    setSearchInput(value);
-    setParam({ search: value || null });
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      onSearchChange(value);
-    }, 300);
+  const applySearch = (savedSearch: SavedMarketSearch) => {
+    const params = new URLSearchParams(paramsString);
+    for (const key of FILTER_KEYS) params.delete(key);
+    for (const [key, value] of Object.entries(savedSearch.filters)) {
+      if (value) params.set(key, value);
+    }
+    params.delete('page');
+    router.replace(`?${params.toString()}`);
   };
 
-  useEffect(() => {
-    onChange?.({ status, search: searchParam, sort, weightClass, category });
-  }, [status, searchParam, sort, weightClass, category, onChange]);
+  const saveCurrentSearch = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = searchName.trim();
+    if (!name) return;
+    if (savedSearches.some((saved) => saved.name.toLowerCase() === name.toLowerCase())) {
+      setStorageError('A saved search with that name already exists.');
+      return;
+    }
 
-  const handleStatusKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const tabs = Array.from(statusTabsRef.current?.querySelectorAll('[role="tab"]') ?? []) as HTMLElement[];
+    const next = [
+      ...savedSearches,
+      { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name, filters: currentFilters },
+    ];
+    try {
+      writeSavedMarketSearches(next);
+      setSavedSearches(next);
+      setSearchName('');
+      setStorageError(null);
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : 'Unable to save this search.');
+    }
+  };
+
+  const deleteSelectedSearch = () => {
+    const next = savedSearches.filter((saved) => saved.id !== selectedSearchId);
+    try {
+      writeSavedMarketSearches(next);
+      setSavedSearches(next);
+      setSelectedSearchId('');
+      setStorageError(null);
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : 'Unable to delete this search.');
+    }
+  };
+
+  const handleStatusKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const tabs = Array.from(
+      statusTabsRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [],
+    );
     const currentIndex = tabs.findIndex((tab) => tab === document.activeElement);
-
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      e.preventDefault();
-      const direction = e.key === 'ArrowRight' ? 1 : -1;
-      const nextIndex = (currentIndex + direction + tabs.length) % tabs.length;
-      tabs[nextIndex]?.focus();
-    } else if (e.key === 'Home') {
-      e.preventDefault();
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      const direction = event.key === 'ArrowRight' ? 1 : -1;
+      tabs[(currentIndex + direction + tabs.length) % tabs.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
       tabs[0]?.focus();
-    } else if (e.key === 'End') {
-      e.preventDefault();
+    } else if (event.key === 'End') {
+      event.preventDefault();
       tabs[tabs.length - 1]?.focus();
     }
   };
 
   return (
-    <div className="grid grid-cols-2 items-center gap-3 sm:flex sm:flex-wrap">
-      {/* Weight class dropdown */}
-      <select
-        value={weightClass}
-        onChange={(e) => setParam({ weight_class: e.target.value || null })}
-        value={weightClass === 'All Weight Classes' ? '' : weightClass}
-        onChange={(e) => onWeightClassChange(e.target.value)}
-        aria-label="Filter by weight class"
-        className="min-h-[44px] w-full min-w-0 rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500 sm:w-auto"
-      >
-        <option value="">All Weight Classes</option>
-        {WEIGHT_CLASSES.filter(Boolean).map((w) => (
-          <option key={w} value={w}>{w}</option>
-        ))}
-      </select>
+    <section aria-label="Market search and filters" className="space-y-3">
+      <div className="grid grid-cols-1 items-center gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <MarketSearchAutocomplete
+          value={search}
+          onCommit={(value) => updateQuery({ search: value })}
+          placeholder="Search markets or fighters…"
+          className="w-full"
+        />
 
-      <select
-        value={category}
-        onChange={(e) => setParam({ category: e.target.value || null })}
-        aria-label="Filter by market category"
-        className="min-h-[44px] bg-gray-800 text-white text-sm rounded-lg px-3 focus:outline-none focus:ring-2 focus:ring-amber-500"
-      >
-        <option value="">All Categories</option>
-        {Object.entries(CATEGORY_LABELS).map(([value, label]) => (
-          <option key={value} value={value}>{label}</option>
-        ))}
-      </select>
+        <select
+          value={currentFilters.category ?? ''}
+          onChange={(event) => updateQuery({ category: event.target.value })}
+          aria-label="Filter by market category"
+          className="min-h-11 rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+        >
+          <option value="">All categories</option>
+          {CATEGORIES.map((category) => (
+            <option key={category.value} value={category.value}>
+              {category.label}
+            </option>
+          ))}
+        </select>
 
-      {/* Status tabs */}
+        <select
+          value={currentFilters.weight_class ?? ''}
+          onChange={(event) => updateQuery({ weight_class: event.target.value })}
+          aria-label="Filter by weight class"
+          className="min-h-11 rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+        >
+          <option value="">All weight classes</option>
+          {WEIGHT_CLASSES.map((weightClass) => (
+            <option key={weightClass} value={weightClass}>
+              {weightClass}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={sort}
+          onChange={(event) => updateQuery({ sort: event.target.value })}
+          aria-label="Sort markets"
+          className="min-h-11 rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+        >
+          {SORT_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
       <div
         ref={statusTabsRef}
         id="market-status-filter"
         role="tablist"
         aria-label="Filter by market status"
-        className="col-span-2 flex max-w-full overflow-x-auto rounded-lg border border-gray-700 sm:col-span-1"
         onKeyDown={handleStatusKeyDown}
+        className="flex max-w-full overflow-x-auto rounded-lg border border-gray-700"
       >
-        {STATUS_TABS.map((tab) => (
+        {STATUSES.map((option) => (
           <button
-            key={tab.value}
+            key={option.value || 'all'}
+            type="button"
             role="tab"
-            aria-selected={status.toLowerCase() === (tab.value || 'all')}
-            aria-label={`Filter by ${tab.label} status`}
-            tabIndex={status === tab.value ? 0 : -1}
-            onClick={() => setParam({ status: tab.value || null })}
-            className={`shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset ${
-              status === tab.value
-            tabIndex={status.toLowerCase() === (tab.value || 'all') ? 0 : -1}
-            onClick={() => onStatusChange(tab.label)}
-            className={`px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset ${
-              status.toLowerCase() === (tab.value || 'all')
+            aria-selected={status === option.value}
+            tabIndex={status === option.value ? 0 : -1}
+            onClick={() => updateQuery({ status: option.value })}
+            className={`min-h-11 shrink-0 px-4 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset ${
+              status === option.value
                 ? 'bg-amber-500 text-black'
                 : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
             }`}
           >
-            {tab.label}
+            {option.label}
           </button>
         ))}
       </div>
 
-      {/* Fighter name search — autocomplete */}
-      <MarketSearchAutocomplete
-      {/* Fighter name search */}
-      <input
-        type="search"
-        id="market-search"
-        value={searchInput}
-        onCommit={handleSearchChange}
-        placeholder="Search fighters…"
-        aria-label="Search fighters"
-        className="min-h-[44px] w-full min-w-0 rounded-lg bg-gray-800 px-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:w-48"
-      />
+      <details className="rounded-lg border border-gray-800 bg-gray-900/60">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-gray-200">
+          Advanced filters and saved searches
+        </summary>
+        <div className="space-y-4 border-t border-gray-800 p-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="space-y-1 text-xs text-gray-400">
+              Fighter name
+              <input
+                type="search"
+                value={currentFilters.fighter ?? ''}
+                onChange={(event) => updateQuery({ fighter: event.target.value })}
+                placeholder="Filter by fighter"
+                className="min-h-11 w-full rounded-lg bg-gray-800 px-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-gray-400">
+              Scheduled from
+              <input
+                type="date"
+                value={currentFilters.dateFrom ?? ''}
+                max={currentFilters.dateTo}
+                onChange={(event) => updateQuery({ dateFrom: event.target.value })}
+                className="min-h-11 w-full rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-gray-400">
+              Scheduled through
+              <input
+                type="date"
+                value={currentFilters.dateTo ?? ''}
+                min={currentFilters.dateFrom}
+                onChange={(event) => updateQuery({ dateTo: event.target.value })}
+                className="min-h-11 w-full rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </label>
+          </div>
 
-      {/* Sort dropdown */}
-      <select
-        value={sort}
-        onChange={(e) => onSortChange(e.target.value)}
-        aria-label="Sort markets"
-        className="min-h-[44px] w-full min-w-0 rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500 sm:ml-auto sm:w-auto"
-      >
-        {SORT_OPTIONS.map((o) => (
-          <option key={o.value} value={o.value}>{o.label}</option>
-        ))}
-      </select>
-    </div>
+          <div className="space-y-3 border-t border-gray-800 pt-4">
+            <h3 className="text-sm font-semibold text-white">Saved searches</h3>
+            <form onSubmit={saveCurrentSearch} className="flex flex-col gap-2 sm:flex-row">
+              <label htmlFor="saved-search-name" className="sr-only">
+                Saved search name
+              </label>
+              <input
+                id="saved-search-name"
+                value={searchName}
+                onChange={(event) => setSearchName(event.target.value)}
+                maxLength={60}
+                placeholder="Name this search"
+                className="min-h-11 min-w-0 flex-1 rounded-lg bg-gray-800 px-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <button
+                type="submit"
+                disabled={!searchName.trim()}
+                className="min-h-11 rounded-lg bg-amber-500 px-4 text-sm font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Save current search
+              </button>
+            </form>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <label htmlFor="saved-search-select" className="sr-only">
+                Choose a saved search
+              </label>
+              <select
+                id="saved-search-select"
+                value={selectedSearchId}
+                onChange={(event) => setSelectedSearchId(event.target.value)}
+                className="min-h-11 min-w-0 flex-1 rounded-lg bg-gray-800 px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="">Choose a saved search</option>
+                {savedSearches.map((saved) => (
+                  <option key={saved.id} value={saved.id}>
+                    {saved.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!selectedSearchId}
+                onClick={() => {
+                  const selected = savedSearches.find((saved) => saved.id === selectedSearchId);
+                  if (selected) applySearch(selected);
+                }}
+                className="min-h-11 rounded-lg bg-gray-700 px-4 text-sm font-semibold text-white hover:bg-gray-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Apply search
+              </button>
+              <button
+                type="button"
+                disabled={!selectedSearchId}
+                onClick={deleteSelectedSearch}
+                className="min-h-11 rounded-lg border border-red-900 px-4 text-sm font-semibold text-red-300 hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+
+          {storageError && (
+            <p role="alert" className="text-sm text-red-400">
+              {storageError}
+            </p>
+          )}
+        </div>
+      </details>
+    </section>
   );
 }

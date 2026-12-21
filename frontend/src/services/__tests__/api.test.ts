@@ -3,9 +3,9 @@ import { fetchMarkets, NetworkError, MarketListResponse } from '../api';
 const emptyList: MarketListResponse = { markets: [], total: 0, page: 1, limit: 10 };
 
 function mockFetch(body: unknown, status = 200) {
-  return jest.spyOn(global, 'fetch').mockResolvedValue(
-    new Response(JSON.stringify(body), { status }),
-  );
+  return jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValue(new Response(JSON.stringify(body), { status }));
 }
 
 afterEach(() => jest.restoreAllMocks());
@@ -29,6 +29,20 @@ describe('fetchMarkets', () => {
     expect(url).toContain('weight_class=heavyweight');
     expect(url).toContain('page=2');
     expect(url).toContain('limit=5');
+  });
+
+  it('includes advanced fighter and schedule filters in the request', async () => {
+    const spy = mockFetch(emptyList);
+    await fetchMarkets({
+      fighter: 'Ada Lovelace',
+      dateFrom: '2026-06-01',
+      dateTo: '2026-06-30',
+    });
+
+    const url = new URL(spy.mock.calls[0][0] as string);
+    expect(url.searchParams.get('fighter')).toBe('Ada Lovelace');
+    expect(url.searchParams.get('dateFrom')).toBe('2026-06-01');
+    expect(url.searchParams.get('dateTo')).toBe('2026-06-30');
   });
 
   it('omits query string when no params provided', async () => {
