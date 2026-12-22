@@ -727,6 +727,212 @@ export const SLOW_REQUEST_THRESHOLD_MS = 1000;
 export const SLOW_QUERY_THRESHOLD_MS = 500;
 
 // ════════════════════════════════════════════════════════════════════════════
+// ── Synthetic Monitoring Metrics (#552) ───────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking synthetic check executions by check, type, region and status. */
+export const syntheticCheckRunsTotal = new Counter({
+  name: 'synthetic_check_runs_total',
+  help: 'Total number of synthetic monitoring check runs',
+  labelNames: ['check_name', 'type', 'region', 'status'] as const,
+});
+
+/** Histogram tracking synthetic check duration in seconds. */
+export const syntheticCheckDurationSeconds = new Histogram({
+  name: 'synthetic_check_duration_seconds',
+  help: 'Duration of synthetic monitoring checks in seconds',
+  labelNames: ['check_name', 'region'] as const,
+  buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+});
+
+/** Gauge tracking synthetic uptime percentage per check and region. */
+export const syntheticUptimePercent = new Gauge({
+  name: 'synthetic_uptime_percent',
+  help: 'Synthetic uptime percentage per check and region',
+  labelNames: ['check_name', 'region'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Real User Monitoring Metrics (#553) ───────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Counter tracking RUM events ingested by event type. */
+export const rumEventsIngestedTotal = new Counter({
+  name: 'rum_events_ingested_total',
+  help: 'Total number of RUM events ingested',
+  labelNames: ['event_type'] as const,
+});
+
+/** Histogram tracking RUM vital values (e.g. LCP, FID, CLS) by metric, device and country. */
+export const rumVitalValue = new Histogram({
+  name: 'rum_vital_value',
+  help: 'Distribution of RUM vital values',
+  labelNames: ['metric_name', 'device_type', 'country'] as const,
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+});
+
+/** Gauge tracking RUM collection overhead in milliseconds. */
+export const rumCollectionOverheadMs = new Gauge({
+  name: 'rum_collection_overhead_ms',
+  help: 'Overhead introduced by RUM collection in milliseconds',
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── SLO / SLA Metrics (#554) ──────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking SLO compliance percentage per SLO. */
+export const sloCompliancePercent = new Gauge({
+  name: 'slo_compliance_percent',
+  help: 'SLO compliance percentage per SLO',
+  labelNames: ['slo_name'] as const,
+});
+
+/** Gauge tracking remaining error budget per SLO. */
+export const sloErrorBudgetRemaining = new Gauge({
+  name: 'slo_error_budget_remaining',
+  help: 'Remaining error budget per SLO',
+  labelNames: ['slo_name'] as const,
+});
+
+/** Gauge tracking error budget burn rate per SLO. */
+export const sloBurnRate = new Gauge({
+  name: 'slo_burn_rate',
+  help: 'Error budget burn rate per SLO',
+  labelNames: ['slo_name'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Cost Monitoring Metrics (#555) ────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Gauge tracking total cloud cost in USD by service and provider. */
+export const costTotalUsd = new Gauge({
+  name: 'cost_total_usd',
+  help: 'Total cloud cost in USD by service and provider',
+  labelNames: ['service', 'provider'] as const,
+});
+
+/** Counter tracking detected cost anomalies by severity. */
+export const costAnomaliesDetectedTotal = new Counter({
+  name: 'cost_anomalies_detected_total',
+  help: 'Total number of cost anomalies detected',
+  labelNames: ['severity'] as const,
+});
+
+/** Gauge tracking forecasted cloud cost in USD by service. */
+export const costForecastUsd = new Gauge({
+  name: 'cost_forecast_usd',
+  help: 'Forecasted cloud cost in USD by service',
+  labelNames: ['service'] as const,
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ── Observability Metric Helpers ──────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+
+export interface SyntheticCheckResult {
+  checkName: string;
+  type: string;
+  region: string;
+  status: 'success' | 'failure' | 'timeout' | 'error';
+  durationMs: number;
+  uptimePercent?: number;
+}
+
+/** Record the outcome of a single synthetic check run. */
+export function recordSyntheticCheckResult(result: SyntheticCheckResult): void {
+  syntheticCheckRunsTotal.inc({
+    check_name: result.checkName,
+    type: result.type,
+    region: result.region,
+    status: result.status,
+  });
+  syntheticCheckDurationSeconds.observe(
+    { check_name: result.checkName, region: result.region },
+    result.durationMs / 1000,
+  );
+  if (typeof result.uptimePercent === 'number') {
+    syntheticUptimePercent.set(
+      { check_name: result.checkName, region: result.region },
+      result.uptimePercent,
+    );
+  }
+}
+
+export interface RumVitalSample {
+  metricName: string;
+  value: number;
+  deviceType: string;
+  country: string;
+}
+
+export interface RumBatchMetrics {
+  eventCounts: Record<string, number>;
+  vitals?: RumVitalSample[];
+  collectionOverheadMs?: number;
+}
+
+/** Record a batch of RUM events and vitals. */
+export function recordRumBatch(batch: RumBatchMetrics): void {
+  for (const [eventType, count] of Object.entries(batch.eventCounts)) {
+    if (count > 0) rumEventsIngestedTotal.inc({ event_type: eventType }, count);
+  }
+  for (const vital of batch.vitals ?? []) {
+    rumVitalValue.observe(
+      {
+        metric_name: vital.metricName,
+        device_type: vital.deviceType,
+        country: vital.country,
+      },
+      vital.value,
+    );
+  }
+  if (typeof batch.collectionOverheadMs === 'number') {
+    rumCollectionOverheadMs.set(batch.collectionOverheadMs);
+  }
+}
+
+export interface SloEvaluation {
+  sloName: string;
+  compliancePercent: number;
+  errorBudgetRemaining: number;
+  burnRate: number;
+}
+
+/** Record the latest evaluation of an SLO. */
+export function recordSloEvaluation(evaluation: SloEvaluation): void {
+  sloCompliancePercent.set({ slo_name: evaluation.sloName }, evaluation.compliancePercent);
+  sloErrorBudgetRemaining.set({ slo_name: evaluation.sloName }, evaluation.errorBudgetRemaining);
+  sloBurnRate.set({ slo_name: evaluation.sloName }, evaluation.burnRate);
+}
+
+export interface CostSnapshotEntry {
+  service: string;
+  provider: string;
+  costUsd: number;
+  forecastUsd?: number;
+}
+
+export interface CostSnapshot {
+  entries: CostSnapshotEntry[];
+  anomalies?: Array<{ severity: string; count?: number }>;
+}
+
+/** Record a cost snapshot including per-service costs, forecasts and anomalies. */
+export function recordCostSnapshot(snapshot: CostSnapshot): void {
+  for (const entry of snapshot.entries) {
+    costTotalUsd.set({ service: entry.service, provider: entry.provider }, entry.costUsd);
+    if (typeof entry.forecastUsd === 'number') {
+      costForecastUsd.set({ service: entry.service }, entry.forecastUsd);
+    }
+  }
+  for (const anomaly of snapshot.anomalies ?? []) {
+    costAnomaliesDetectedTotal.inc({ severity: anomaly.severity }, anomaly.count ?? 1);
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // ── Observability Suite: Dashboards ──────────────────────────────────────────
 // ════════════════════════════════════════════════════════════════════════════
 

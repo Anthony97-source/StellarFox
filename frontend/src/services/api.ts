@@ -21,6 +21,8 @@ import type {
   RetentionConfig,
 } from '../types';
 
+import { trackApiRequest, trackError } from './rum';
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
 export class NotFoundError extends Error {
@@ -73,18 +75,28 @@ async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
     init.headers = headers;
   }
 
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const elapsed = () =>
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, init);
   } catch (e) {
+    const durationMs = elapsed();
     if ((e as Error).name === 'AbortError') {
+      trackApiRequest(path, method, durationMs, 0);
+      trackError(e as Error, { source: 'api', path, method, kind: 'timeout' });
       throw new TimeoutError();
     }
+    trackApiRequest(path, method, durationMs, 0);
+    trackError(e as Error, { source: 'api', path, method, kind: 'network' });
     throw new NetworkError((e as Error).message);
   } finally {
     clearTimeout(timeoutId);
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
+  trackApiRequest(path, method, elapsed(), res.status);
   if (res.status === 404) throw new NotFoundError();
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
