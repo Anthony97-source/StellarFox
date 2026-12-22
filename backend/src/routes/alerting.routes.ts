@@ -20,6 +20,12 @@ import {
 
 const router = Router();
 
+// Sources emitted by the observability services (synthetic monitoring, SLO
+// tracking and cost monitoring). Alerts from these sources are surfaced via
+// the observability convenience endpoints below.
+const OBSERVABILITY_SOURCES = ['synthetic', 'slo', 'cost'] as const;
+type ObservabilitySource = (typeof OBSERVABILITY_SOURCES)[number];
+
 // Validation schemas
 const alertTriggerSchema = z.object({
   title: z.string().min(1).max(255),
@@ -35,6 +41,24 @@ const alertTriggerSchema = z.object({
   tags: z.record(z.string()).optional(),
   channels: z.array(z.enum(Object.values(AlertChannel))).optional(),
   metadata: z.record(z.any()).optional(),
+});
+
+const observabilityTestSchema = z.object({
+  source: z.enum(OBSERVABILITY_SOURCES).optional(),
+  triggeredBy: z.string().min(1).max(255).optional(),
+});
+
+const observabilityQuerySchema = z.object({
+  source: z.enum(OBSERVABILITY_SOURCES).optional(),
+  severity: z
+    .enum([
+      AlertSeverity.CRITICAL,
+      AlertSeverity.HIGH,
+      AlertSeverity.MEDIUM,
+      AlertSeverity.LOW,
+      AlertSeverity.INFO,
+    ])
+    .optional(),
 });
 
 const createScheduleSchema = z.object({
@@ -141,6 +165,167 @@ router.post(
         throw error;
       }
     }
+  }),
+);
+
+/**
+ * List observability-driven alerts (synthetic / slo / cost)
+ * GET /api/alerts/observability
+ */
+router.get(
+  '/observability',
+  asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const query = observabilityQuerySchema.parse(req.query);
+      const sources: readonly string[] = query.source
+        ? [query.source]
+        : OBSERVABILITY_SOURCES;
+
+      const alertService = getAlertService();
+      const activeAlerts = await alertService.getActiveAlerts();
+
+      const alerts = activeAlerts.filter((alert) => {
+        const source = (alert as { source?: string }).source;
+        if (!source || !sources.includes(source)) {
+          return false;
+        }
+        if (query.severity && alert.severity !== query.severity) {
+          return false;
+        }
+        return true;
+      });
+
+      res.json({
+        success: true,
+        alerts,
+        count: alerts.length,
+        sources,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          success: false,
+          error: 'Validation failed',
+          details: error.errors,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }),
+);
+
+/**
+ * Trigger a test observability alert through the alert service
+ * POST /api/alerts/observability/test
+ */
+router.post(
+  '/observability/test',
+  asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const validatedData = observabilityTestSchema.parse(req.body || {});
+      const sources: readonly ObservabilitySource[] = validatedData.source
+        ? [validatedData.source]
+        : OBSERVABILITY_SOURCES;
+
+      const alertService = getAlertService();
+      const triggeredBy = validatedData.triggeredBy || 'observability-test';
+
+      const results: Array<{ source: ObservabilitySource; alertId?: string; error?: string }> = [];
+
+      for (const source of sources) {
+        try {
+          const alert = await alertService.triggerAlert({
+            title: `[TEST] Observability alert (${source})`,
+            description: `Synthetic test alert generated for observability source "${source}" by ${triggeredBy}`,
+            severity: AlertSeverity.INFO,
+            source,
+            tags: {
+              observability: 'true',
+              test: 'true',
+              source,
+            },
+            metadata: {
+              test: true,
+              source,
+              triggeredBy,
+              triggeredAt: new Date().toISOString(),
+            },
+          } as AlertTriggerRequest);
+
+          results.push({ source, alertId: (alert as { id?: string }).id });
+        } catch (error) {
+          logger.error('Failed to trigger observability test alert', { source, error });
+          results.push({
+            source,
+            error: error instanceof Error ? error.message : 'Unknown error',
+          });
+        }
+      }
+
+      const failed = results.filter((r) => r.error);
+
+      res.status(failed.length === results.length ? 500 : 201).json({
+        success: failed.length === 0,
+        results,
+        triggered: results.length - failed.length,
+        failed: failed.length,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          success: false,
+          error: 'Validation failed',
+          details: error.errors,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }),
+);
+
+/**
+ * List active SLO violation alerts
+ * GET /api/alerts/slo-violations
+ */
+router.get(
+  '/slo-violations',
+  asyncHandler(async (req: Request, res: Response) => {
+    const alertService = getAlertService();
+    const activeAlerts = await alertService.getActiveAlerts();
+
+    const alerts = activeAlerts.filter(
+      (alert) => (alert as { source?: string }).source === 'slo',
+    );
+
+    res.json({
+      success: true,
+      alerts,
+      count: alerts.length,
+    });
+  }),
+);
+
+/**
+ * List active cost anomaly alerts
+ * GET /api/alerts/cost-anomalies
+ */
+router.get(
+  '/cost-anomalies',
+  asyncHandler(async (req: Request, res: Response) => {
+    const alertService = getAlertService();
+    const activeAlerts = await alertService.getActiveAlerts();
+
+    const alerts = activeAlerts.filter(
+      (alert) => (alert as { source?: string }).source === 'cost',
+    );
+
+    res.json({
+      success: true,
+      alerts,
+      count: alerts.length,
+    });
   }),
 );
 

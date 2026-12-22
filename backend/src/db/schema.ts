@@ -1742,3 +1742,361 @@ export type SecretVersion = typeof secretVersions.$inferSelect;
 export type NewSecretVersion = typeof secretVersions.$inferInsert;
 export type SecretAuditLog = typeof secretAuditLog.$inferSelect;
 export type NewSecretAuditLog = typeof secretAuditLog.$inferInsert;
+
+// ---------------------------------------------------------------------------
+// Observability: synthetic monitoring, RUM, SLO tracking, cost monitoring
+// ---------------------------------------------------------------------------
+
+export const syntheticChecks = pgTable(
+  'synthetic_checks',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    /** 'api_health' | 'user_flow' | 'websocket' | 'database' | 'third_party' */
+    check_type: text('check_type').notNull(),
+    target: text('target').notNull(),
+    /** JSONB array of geographic location codes, e.g. ["us-east", "eu-west"] */
+    locations: jsonb('locations').notNull().default([]),
+    interval_seconds: integer('interval_seconds').notNull().default(60),
+    timeout_ms: integer('timeout_ms').notNull().default(10000),
+    /** JSONB check-specific configuration (expected status, steps, assertions) */
+    config: jsonb('config').notNull().default({}),
+    enabled: boolean('enabled').notNull().default(true),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    name_idx: uniqueIndex('synthetic_checks_name_idx').on(table.name),
+    type_idx: index('synthetic_checks_type_idx').on(table.check_type),
+    enabled_idx: index('synthetic_checks_enabled_idx').on(table.enabled),
+  }),
+);
+
+export const syntheticCheckResults = pgTable(
+  'synthetic_check_results',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    check_id: integer('check_id')
+      .notNull()
+      .references(() => syntheticChecks.id, { onDelete: 'cascade' }),
+    location: text('location').notNull(),
+    success: boolean('success').notNull(),
+    status_code: integer('status_code'),
+    latency_ms: integer('latency_ms'),
+    error_message: text('error_message'),
+    /** JSONB per-step results for multi-step user flow simulations */
+    details: jsonb('details'),
+    checked_at: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    check_time_idx: index('synthetic_check_results_check_time_idx').on(table.check_id, table.checked_at),
+    location_time_idx: index('synthetic_check_results_location_time_idx').on(table.location, table.checked_at),
+    success_idx: index('synthetic_check_results_success_idx').on(table.success),
+  }),
+);
+
+export const uptimeDaily = pgTable(
+  'uptime_daily',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    check_id: integer('check_id')
+      .notNull()
+      .references(() => syntheticChecks.id, { onDelete: 'cascade' }),
+    location: text('location').notNull(),
+    day: date('day').notNull(),
+    total_checks: integer('total_checks').notNull().default(0),
+    successful_checks: integer('successful_checks').notNull().default(0),
+    uptime_percent: numeric('uptime_percent', { precision: 7, scale: 4 }).notNull().default('0'),
+    avg_latency_ms: numeric('avg_latency_ms', { precision: 12, scale: 2 }),
+    p95_latency_ms: numeric('p95_latency_ms', { precision: 12, scale: 2 }),
+    p99_latency_ms: numeric('p99_latency_ms', { precision: 12, scale: 2 }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    check_location_day_idx: uniqueIndex('uptime_daily_check_location_day_idx').on(
+      table.check_id,
+      table.location,
+      table.day,
+    ),
+    day_idx: index('uptime_daily_day_idx').on(table.day),
+  }),
+);
+
+export const rumEvents = pgTable(
+  'rum_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    session_id: text('session_id').notNull(),
+    user_id: text('user_id'),
+    /** 'page_load' | 'api_request' | 'js_error' | 'resource' | 'web_vital' */
+    event_type: text('event_type').notNull(),
+    page_url: text('page_url'),
+    /** 'LCP' | 'FID' | 'CLS' | 'INP' | 'TTFB' */
+    metric_name: text('metric_name'),
+    metric_value: numeric('metric_value', { precision: 14, scale: 4 }),
+    duration_ms: integer('duration_ms'),
+    status_code: integer('status_code'),
+    error_message: text('error_message'),
+    /** JSONB error stack / resource details */
+    details: jsonb('details'),
+    country: text('country'),
+    region: text('region'),
+    city: text('city'),
+    device_type: text('device_type'),
+    browser: text('browser'),
+    os: text('os'),
+    user_agent: text('user_agent'),
+    recorded_at: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    session_idx: index('rum_events_session_idx').on(table.session_id),
+    type_time_idx: index('rum_events_type_time_idx').on(table.event_type, table.recorded_at),
+    metric_time_idx: index('rum_events_metric_time_idx').on(table.metric_name, table.recorded_at),
+    country_idx: index('rum_events_country_idx').on(table.country),
+    device_idx: index('rum_events_device_idx').on(table.device_type),
+    page_url_idx: index('rum_events_page_url_idx').on(table.page_url),
+  }),
+);
+
+export const sloDefinitions = pgTable(
+  'slo_definitions',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description'),
+    /** 'availability' | 'latency' | 'error_rate' */
+    slo_type: text('slo_type').notNull(),
+    service: text('service').notNull(),
+    /** Target as a percentage, e.g. 99.95 for availability */
+    target_percent: numeric('target_percent', { precision: 7, scale: 4 }).notNull(),
+    /** Optional latency threshold in ms (for latency SLOs) */
+    threshold_ms: integer('threshold_ms'),
+    /** Rolling window in days used for compliance calculation */
+    window_days: integer('window_days').notNull().default(30),
+    /** Error budget percentage, e.g. 0.05 for a 99.95% target */
+    error_budget_percent: numeric('error_budget_percent', { precision: 7, scale: 4 }).notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    name_idx: uniqueIndex('slo_definitions_name_idx').on(table.name),
+    service_idx: index('slo_definitions_service_idx').on(table.service),
+    type_idx: index('slo_definitions_type_idx').on(table.slo_type),
+  }),
+);
+
+export const sloMeasurements = pgTable(
+  'slo_measurements',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    slo_id: integer('slo_id')
+      .notNull()
+      .references(() => sloDefinitions.id, { onDelete: 'cascade' }),
+    window_start: timestamp('window_start', { withTimezone: true }).notNull(),
+    window_end: timestamp('window_end', { withTimezone: true }).notNull(),
+    total_events: bigserial('total_events', { mode: 'number' }).notNull().default(0),
+    good_events: bigserial('good_events', { mode: 'number' }).notNull().default(0),
+    bad_events: bigserial('bad_events', { mode: 'number' }).notNull().default(0),
+    /** Measured compliance percentage for the window */
+    compliance_percent: numeric('compliance_percent', { precision: 7, scale: 4 }).notNull(),
+    /** Percentage of error budget consumed in the window */
+    error_budget_consumed_percent: numeric('error_budget_consumed_percent', {
+      precision: 7,
+      scale: 4,
+    }),
+    /** Burn rate relative to the target error budget */
+    burn_rate: numeric('burn_rate', { precision: 10, scale: 4 }),
+    met: boolean('met').notNull().default(true),
+    measured_at: timestamp('measured_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    slo_window_idx: uniqueIndex('slo_measurements_slo_window_idx').on(
+      table.slo_id,
+      table.window_start,
+      table.window_end,
+    ),
+    slo_measured_idx: index('slo_measurements_slo_measured_idx').on(table.slo_id, table.measured_at),
+  }),
+);
+
+export const errorBudgets = pgTable(
+  'error_budgets',
+  {
+    id: serial('id').primaryKey(),
+    slo_id: integer('slo_id')
+      .notNull()
+      .references(() => sloDefinitions.id, { onDelete: 'cascade' }),
+    period_start: timestamp('period_start', { withTimezone: true }).notNull(),
+    period_end: timestamp('period_end', { withTimezone: true }).notNull(),
+    /** Total allowed bad events for the period */
+    budget_total: numeric('budget_total', { precision: 18, scale: 4 }).notNull(),
+    budget_consumed: numeric('budget_consumed', { precision: 18, scale: 4 }).notNull().default('0'),
+    budget_remaining: numeric('budget_remaining', { precision: 18, scale: 4 }).notNull(),
+    /** Current burn rate; >1 means burning faster than sustainable */
+    burn_rate: numeric('burn_rate', { precision: 10, scale: 4 }).notNull().default('0'),
+    /** 'healthy' | 'warning' | 'critical' | 'exhausted' */
+    status: text('status').notNull().default('healthy'),
+    alert_sent_at: timestamp('alert_sent_at', { withTimezone: true }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    slo_period_idx: uniqueIndex('error_budgets_slo_period_idx').on(
+      table.slo_id,
+      table.period_start,
+      table.period_end,
+    ),
+    status_idx: index('error_budgets_status_idx').on(table.status),
+  }),
+);
+
+export const sloReports = pgTable(
+  'slo_reports',
+  {
+    id: serial('id').primaryKey(),
+    slo_id: integer('slo_id')
+      .notNull()
+      .references(() => sloDefinitions.id, { onDelete: 'cascade' }),
+    /** Reporting period in YYYY-MM format */
+    period: text('period').notNull(),
+    period_start: timestamp('period_start', { withTimezone: true }).notNull(),
+    period_end: timestamp('period_end', { withTimezone: true }).notNull(),
+    target_percent: numeric('target_percent', { precision: 7, scale: 4 }).notNull(),
+    actual_percent: numeric('actual_percent', { precision: 7, scale: 4 }).notNull(),
+    compliant: boolean('compliant').notNull().default(true),
+    total_events: bigserial('total_events', { mode: 'number' }).notNull().default(0),
+    bad_events: bigserial('bad_events', { mode: 'number' }).notNull().default(0),
+    downtime_minutes: numeric('downtime_minutes', { precision: 12, scale: 2 }),
+    /** JSONB breakdown (per-day, per-region, incident list) */
+    details: jsonb('details'),
+    generated_at: timestamp('generated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    slo_period_idx: uniqueIndex('slo_reports_slo_period_idx').on(table.slo_id, table.period),
+    period_idx: index('slo_reports_period_idx').on(table.period),
+  }),
+);
+
+export const costRecords = pgTable(
+  'cost_records',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    /** Cloud provider, e.g. 'aws' | 'gcp' | 'azure' | 'stellar' */
+    provider: text('provider').notNull(),
+    /** Service name, e.g. 'ec2' | 'rds' | 's3' | 'lambda' */
+    service: text('service').notNull(),
+    resource_id: text('resource_id'),
+    resource_type: text('resource_type'),
+    /** Optional customer attribution for per-customer cost allocation */
+    customer_id: text('customer_id'),
+    region: text('region'),
+    /** Cost amount in USD */
+    amount: numeric('amount', { precision: 14, scale: 4 }).notNull(),
+    currency: text('currency').notNull().default('USD'),
+    /** Usage quantity and unit, e.g. 120.5 'GB' */
+    usage_quantity: numeric('usage_quantity', { precision: 18, scale: 4 }),
+    usage_unit: text('usage_unit'),
+    /** JSONB tags/labels from the cloud provider */
+    tags: jsonb('tags'),
+    period_start: timestamp('period_start', { withTimezone: true }).notNull(),
+    period_end: timestamp('period_end', { withTimezone: true }).notNull(),
+    recorded_at: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    provider_service_idx: index('cost_records_provider_service_idx').on(table.provider, table.service),
+    customer_idx: index('cost_records_customer_idx').on(table.customer_id),
+    period_idx: index('cost_records_period_idx').on(table.period_start, table.period_end),
+    resource_idx: index('cost_records_resource_idx').on(table.resource_id),
+  }),
+);
+
+export const costAnomalies = pgTable(
+  'cost_anomalies',
+  {
+    id: serial('id').primaryKey(),
+    provider: text('provider').notNull(),
+    service: text('service').notNull(),
+    customer_id: text('customer_id'),
+    resource_id: text('resource_id'),
+    /** 'spike' | 'trend' | 'unusual_pattern' */
+    anomaly_type: text('anomaly_type').notNull(),
+    /** 'low' | 'medium' | 'high' | 'critical' */
+    severity: text('severity').notNull().default('medium'),
+    expected_amount: numeric('expected_amount', { precision: 14, scale: 4 }).notNull(),
+    actual_amount: numeric('actual_amount', { precision: 14, scale: 4 }).notNull(),
+    deviation_percent: numeric('deviation_percent', { precision: 10, scale: 4 }).notNull(),
+    detected_at: timestamp('detected_at', { withTimezone: true }).notNull().defaultNow(),
+    period_start: timestamp('period_start', { withTimezone: true }),
+    period_end: timestamp('period_end', { withTimezone: true }),
+    description: text('description'),
+    acknowledged: boolean('acknowledged').notNull().default(false),
+    acknowledged_by: text('acknowledged_by'),
+    acknowledged_at: timestamp('acknowledged_at', { withTimezone: true }),
+    resolved: boolean('resolved').notNull().default(false),
+    resolved_at: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (table) => ({
+    provider_service_idx: index('cost_anomalies_provider_service_idx').on(table.provider, table.service),
+    severity_idx: index('cost_anomalies_severity_idx').on(table.severity),
+    detected_idx: index('cost_anomalies_detected_idx').on(table.detected_at),
+    resolved_idx: index('cost_anomalies_resolved_idx').on(table.resolved),
+  }),
+);
+
+export const costRecommendations = pgTable(
+  'cost_recommendations',
+  {
+    id: serial('id').primaryKey(),
+    provider: text('provider').notNull(),
+    service: text('service').notNull(),
+    resource_id: text('resource_id'),
+    /** 'rightsizing' | 'reserved_instances' | 'spot' | 'idle_resource' | 'storage_tier' | 'other' */
+    recommendation_type: text('recommendation_type').notNull(),
+    title: text('title').notNull(),
+    description: text('description'),
+    estimated_monthly_savings: numeric('estimated_monthly_savings', { precision: 14, scale: 4 }).notNull(),
+    /** 'low' | 'medium' | 'high' */
+    priority: text('priority').notNull().default('medium'),
+    /** 'easy' | 'moderate' | 'difficult' */
+    implementation_effort: text('implementation_effort'),
+    /** 'open' | 'in_progress' | 'implemented' | 'dismissed' */
+    status: text('status').notNull().default('open'),
+    implemented_at: timestamp('implemented_at', { withTimezone: true }),
+    actual_savings: numeric('actual_savings', { precision: 14, scale: 4 }),
+    created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    provider_service_idx: index('cost_recommendations_provider_service_idx').on(
+      table.provider,
+      table.service,
+    ),
+    status_idx: index('cost_recommendations_status_idx').on(table.status),
+    priority_idx: index('cost_recommendations_priority_idx').on(table.priority),
+  }),
+);
+
+export type SyntheticCheck = typeof syntheticChecks.$inferSelect;
+export type NewSyntheticCheck = typeof syntheticChecks.$inferInsert;
+export type SyntheticCheckResult = typeof syntheticCheckResults.$inferSelect;
+export type NewSyntheticCheckResult = typeof syntheticCheckResults.$inferInsert;
+export type UptimeDaily = typeof uptimeDaily.$inferSelect;
+export type NewUptimeDaily = typeof uptimeDaily.$inferInsert;
+export type RumEvent = typeof rumEvents.$inferSelect;
+export type NewRumEvent = typeof rumEvents.$inferInsert;
+export type SloDefinition = typeof sloDefinitions.$inferSelect;
+export type NewSloDefinition = typeof sloDefinitions.$inferInsert;
+export type SloMeasurement = typeof sloMeasurements.$inferSelect;
+export type NewSloMeasurement = typeof sloMeasurements.$inferInsert;
+export type ErrorBudget = typeof errorBudgets.$inferSelect;
+export type NewErrorBudget = typeof errorBudgets.$inferInsert;
+export type SloReport = typeof sloReports.$inferSelect;
+export type NewSloReport = typeof sloReports.$inferInsert;
+export type CostRecord = typeof costRecords.$inferSelect;
+export type NewCostRecord = typeof costRecords.$inferInsert;
+export type CostAnomaly = typeof costAnomalies.$inferSelect;
+export type NewCostAnomaly = typeof costAnomalies.$inferInsert;
+export type CostRecommendation = typeof costRecommendations.$inferSelect;
+export type NewCostRecommendation = typeof costRecommendations.$inferInsert;

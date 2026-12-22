@@ -9,6 +9,7 @@ import { Header } from '../components/layout/Header';
 import { Breadcrumb } from '../components/layout/Breadcrumb';
 import { QueryProvider } from '../providers/QueryProvider';
 import { OfflineProvider } from '../providers/OfflineProvider';
+import { AnalyticsProvider } from '../providers/AnalyticsProvider';
 import { ToastProvider } from '../components/ui/ToastProvider';
 import { PWAInstallPrompt } from '../components/ui/PWAInstallPrompt';
 import { PWAUpdateBanner } from '../components/ui/PWAUpdateBanner';
@@ -68,13 +69,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }):
         <QueryProvider>
           <ToastProvider>
             <OfflineProvider>
-              <Header />
-              <Breadcrumb />
-              {children}
+              <AnalyticsProvider
+                apiBaseUrl={process.env.NEXT_PUBLIC_API_URL ?? ''}
+                enableRum
+              >
+                <Header />
+                <Breadcrumb />
+                {children}
+              </AnalyticsProvider>
             </OfflineProvider>
-            <Header />
-            <Breadcrumb />
-            {children}
             {/* PWA UI — rendered client-side, harmless if SW not supported */}
             <PWAInstallPrompt />
             <PWAUpdateBanner />

@@ -122,6 +122,52 @@ const envSchema = z.object({
   // for the migration path.
   JOB_QUEUE_SCHEDULER_ENABLED: z.coerce.boolean().default(false),
 
+  // ── Observability: Synthetic Monitoring (#552) ──────────────────────────────
+  // Master switch for synthetic API/flow/WebSocket/DB/third-party checks.
+  SYNTHETIC_MONITORING_ENABLED: z.coerce.boolean().default(true),
+  // How often synthetic checks run. 60s = every 1 minute.
+  SYNTHETIC_CHECK_INTERVAL_SECONDS: z.coerce.number().int().positive().default(60),
+  // Comma-separated list of geographic probe locations.
+  SYNTHETIC_REGIONS: z
+    .string()
+    .default('us-east-1,eu-west-1,ap-southeast-1')
+    .transform((v) =>
+      v
+        .split(',')
+        .map((r) => r.trim())
+        .filter((r) => r.length > 0),
+    ),
+  // Per-check timeout in milliseconds.
+  SYNTHETIC_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+  // ── Observability: Real User Monitoring (#553) ──────────────────────────────
+  RUM_ENABLED: z.coerce.boolean().default(true),
+  // Fraction of page loads tracked (0-1). 0.95 = 95% of page loads.
+  RUM_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0.95),
+  // Number of RUM events buffered before a flush.
+  RUM_BATCH_SIZE: z.coerce.number().int().positive().default(20),
+  // How often buffered RUM events are flushed (ms).
+  RUM_FLUSH_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+
+  // ── Observability: SLA/SLO Tracking (#554) ──────────────────────────────────
+  SLO_EVALUATION_ENABLED: z.coerce.boolean().default(true),
+  // Cron expression for SLO evaluation / error-budget burn rate calculation.
+  SLO_EVALUATION_CRON: z.string().default('*/5 * * * *'),
+  // Cron expression for the monthly SLO compliance report.
+  SLO_MONTHLY_REPORT_CRON: z.string().default('0 6 1 * *'),
+
+  // ── Observability: Cost Monitoring (#555) ───────────────────────────────────
+  COST_MONITORING_ENABLED: z.coerce.boolean().default(true),
+  // Cron expression for ingesting cloud cost data.
+  COST_INGESTION_CRON: z.string().default('0 2 * * *'),
+  // Percentage deviation from forecast that triggers a cost anomaly alert.
+  COST_ANOMALY_THRESHOLD_PERCENT: z.coerce.number().positive().default(25),
+  // Optional cloud billing integrations (disabled unless explicitly enabled).
+  AWS_COST_EXPLORER_ENABLED: z.coerce.boolean().default(false),
+  GCP_BILLING_ENABLED: z.coerce.boolean().default(false),
+  // Currency used for cost reporting.
+  COST_CURRENCY: z.string().default('USD'),
+
   // ── Disaster Recovery ───────────────────────────────────────────────────────
   // Master switch for DR automation (backup replication, failover triggers, drills).
   DR_ENABLED: z.coerce.boolean().default(false),

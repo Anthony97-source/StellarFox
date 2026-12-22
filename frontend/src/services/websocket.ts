@@ -41,6 +41,62 @@ export type ConnectionStateCallback = (state: ConnectionState) => void;
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'authenticated' | 'error';
 
+/**
+ * Minimal, fire-and-forget RUM reporting hooks used by the WebSocket service.
+ * All calls are guarded so telemetry can never break connection logic.
+ */
+interface RumReporter {
+  trackApiRequest?: (entry: {
+    url: string;
+    method: string;
+    status: number;
+    durationMs: number;
+    success: boolean;
+    metadata?: Record<string, unknown>;
+  }) => void;
+  trackError?: (entry: {
+    message: string;
+    type?: string;
+    metadata?: Record<string, unknown>;
+  }) => void;
+}
+
+function getRumReporter(): RumReporter | null {
+  try {
+    const globalScope = globalThis as unknown as { __rumReporter?: RumReporter };
+    return globalScope.__rumReporter ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function reportWebSocketMetric(entry: {
+  url: string;
+  method: string;
+  status: number;
+  durationMs: number;
+  success: boolean;
+  metadata?: Record<string, unknown>;
+}): void {
+  try {
+    getRumReporter()?.trackApiRequest?.(entry);
+  } catch {
+    // Telemetry must never affect connection logic
+  }
+}
+
+function reportWebSocketError(entry: {
+  message: string;
+  type?: string;
+  metadata?: Record<string, unknown>;
+}): void {
+  try {
+    getRumReporter()?.trackError?.(entry);
+  } catch {
+    // Telemetry must never affect connection logic
+  }
+}
+
 interface PendingSubscription {
   callback: MarketUpdateCallback;
   abortController: AbortController;
@@ -77,6 +133,12 @@ export class WebSocketService {
   private messageBuffer: Array<SubscriptionMsg | AuthMsg> = [];
   private messageBufferTimer: ReturnType<typeof setTimeout> | null = null;
   private isDestroyed = false;
+  private connectStartedAt: number | null = null;
+  private authSentAt: number | null = null;
+  private authSucceeded = false;
+  private messageParseErrors = 0;
+  private unexpectedCloseCount = 0;
+  private lastCloseCode: number | null = null;
 
   private constructor(url: string) {
     this.url = url;
@@ -145,15 +207,22 @@ export class WebSocketService {
     }
 
     this.setState('connecting');
+    this.connectStartedAt = Date.now();
+    this.authSucceeded = false;
 
     try {
       this.ws = new WebSocket(this.url);
       this.ws.onopen = () => this.onOpen();
       this.ws.onmessage = (e) => this.onMessage(e.data);
       this.ws.onerror = () => this.onError();
-      this.ws.onclose = () => this.onClose();
+      this.ws.onclose = (e) => this.onClose(e);
     } catch (e) {
       this.setState('error');
+      reportWebSocketError({
+        message: `WebSocket creation failed: ${(e as Error).message}`,
+        type: 'websocket_connect_error',
+        metadata: { url: this.url },
+      });
       throw new Error(`Failed to create WebSocket: ${(e as Error).message}`);
     }
   }
@@ -162,19 +231,48 @@ export class WebSocketService {
    * Handle WebSocket open event
    */
   private onOpen(): void {
+    const connectDurationMs =
+      this.connectStartedAt !== null ? Date.now() - this.connectStartedAt : 0;
+    this.connectStartedAt = null;
+
+    reportWebSocketMetric({
+      url: this.url,
+      method: 'WS_CONNECT',
+      status: 101,
+      durationMs: connectDurationMs,
+      success: true,
+      metadata: { reconnectAttempts: this.reconnectAttempts },
+    });
+
     if (!this.token) {
       this.setState('error');
+      reportWebSocketError({
+        message: 'WebSocket authentication failed: no token',
+        type: 'websocket_auth_failure',
+        metadata: { url: this.url, reason: 'missing_token' },
+      });
       this.ws?.close(4001, 'No authentication token');
       return;
     }
 
     // Send authentication message
     const authMsg: AuthMsg = { type: 'auth', token: this.token };
+    this.authSentAt = Date.now();
     this.ws?.send(JSON.stringify(authMsg));
 
     // Don't set state to authenticated yet — wait for subscription acks or handle it server-side
     // For now, we'll set to authenticated after auth is sent
     // (in a production system, you might want a server-side ack first)
+    this.authSucceeded = true;
+    reportWebSocketMetric({
+      url: this.url,
+      method: 'WS_AUTH',
+      status: 200,
+      durationMs: this.authSentAt !== null ? Date.now() - this.authSentAt : 0,
+      success: true,
+      metadata: { url: this.url },
+    });
+    this.authSentAt = null;
     this.setState('authenticated');
     this.reconnectAttempts = 0;
 
@@ -209,6 +307,15 @@ export class WebSocketService {
       }
     } catch (e) {
       console.error('WebSocket message parse error:', e);
+      this.messageParseErrors++;
+      reportWebSocketError({
+        message: `WebSocket message parse error: ${(e as Error).message}`,
+        type: 'websocket_parse_error',
+        metadata: {
+          url: this.url,
+          parseErrorCount: this.messageParseErrors,
+        },
+      });
     }
   }
 
@@ -217,17 +324,40 @@ export class WebSocketService {
    */
   private onError(): void {
     console.error('WebSocket error');
+    reportWebSocketError({
+      message: 'WebSocket connection error',
+      type: 'websocket_error',
+      metadata: { url: this.url, state: this.state },
+    });
     this.setState('error');
   }
 
   /**
    * Handle WebSocket close
    */
-  private onClose(): void {
+  private onClose(event?: CloseEvent): void {
     this.ws = null;
     this.stopHeartbeat();
+    this.lastCloseCode = event?.code ?? null;
 
-    if (!this.isDestroyed && this.state !== 'disconnected') {
+    const wasUnexpected = !this.isDestroyed && this.state !== 'disconnected';
+    if (wasUnexpected) {
+      this.unexpectedCloseCount++;
+      reportWebSocketError({
+        message: `WebSocket closed unexpectedly (code ${this.lastCloseCode ?? 'unknown'})`,
+        type: 'websocket_unexpected_close',
+        metadata: {
+          url: this.url,
+          code: this.lastCloseCode,
+          reason: event?.reason || undefined,
+          wasClean: event?.wasClean,
+          unexpectedCloseCount: this.unexpectedCloseCount,
+          reconnectAttempts: this.reconnectAttempts,
+        },
+      });
+    }
+
+    if (wasUnexpected) {
       if (this.reconnectAttempts < this.maxReconnectAttempts) {
         this.reconnect();
       } else {
@@ -244,6 +374,19 @@ export class WebSocketService {
 
     const delay = Math.min(this.reconnectDelay * Math.pow(2, this.reconnectAttempts), 30000);
     this.reconnectAttempts++;
+
+    reportWebSocketMetric({
+      url: this.url,
+      method: 'WS_RECONNECT',
+      status: 0,
+      durationMs: delay,
+      success: true,
+      metadata: {
+        attempt: this.reconnectAttempts,
+        maxAttempts: this.maxReconnectAttempts,
+        delayMs: delay,
+      },
+    });
 
     this.reconnectTimer = setTimeout(() => {
       this.connect().catch(() => {
@@ -373,6 +516,8 @@ export class WebSocketService {
 
     this.subscriptions.clear();
     this.pendingSubscriptions.clear();
+    this.connectStartedAt = null;
+    this.authSentAt = null;
     this.setState('disconnected');
   }
 
